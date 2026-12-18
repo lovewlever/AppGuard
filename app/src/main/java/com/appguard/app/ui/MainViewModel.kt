@@ -39,7 +39,7 @@ data class AppRow(
 data class UiState(
     val loading: Boolean = true,
     val query: String = "",
-    val groupFilter: AppGroup? = null,
+    val groupFilter: AppGroup = AppGroup.USER,
     val rows: List<AppRow> = emptyList(),
     val shizukuReady: Boolean = false,
     val globalTimeout: Int = Settings.DEFAULT_TIMEOUT,
@@ -106,8 +106,8 @@ class MainViewModel(private val context: Context) : ViewModel() {
         _ui.value = _ui.value.copy(query = q)
     }
 
-    /** null 表示不按分组筛选。 */
-    fun setGroupFilter(group: AppGroup?) {
+    /** 分组筛选（单选，默认用户应用）。 */
+    fun setGroupFilter(group: AppGroup) {
         _ui.value = _ui.value.copy(groupFilter = group)
     }
 

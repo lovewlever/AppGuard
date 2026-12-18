@@ -170,12 +170,7 @@ fun ManageScreen(
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilterChip(
-                    selected = state.groupFilter == null,
-                    onClick = { vm.setGroupFilter(null) },
-                    label = { Text("全部分组") }
-                )
-                AppGroup.entries.forEach { group ->
+                listOf(AppGroup.USER, AppGroup.SYSTEM, AppGroup.FRAMEWORK).forEach { group ->
                     FilterChip(
                         selected = state.groupFilter == group,
                         onClick = { vm.setGroupFilter(group) },
@@ -191,14 +186,14 @@ fun ManageScreen(
             } else {
                 val rows = state.rows.filter { row ->
                     val passTab = tab == 0 || row.managed
-                    val passGroup = state.groupFilter == null || row.group == state.groupFilter
+                    val passGroup = row.group == state.groupFilter
                     val q = state.query.trim()
                     val passQuery = q.isEmpty() ||
                         row.label.contains(q, ignoreCase = true) ||
                         row.packageName.contains(q, ignoreCase = true)
                     passTab && passGroup && passQuery
                 }
-                val grouped = listOf(AppGroup.SYSTEM, AppGroup.USER, AppGroup.FRAMEWORK)
+                val grouped = listOf(AppGroup.USER, AppGroup.SYSTEM, AppGroup.FRAMEWORK)
                     .mapNotNull { group ->
                         val groupRows = rows.filter { it.group == group }
                         if (groupRows.isEmpty()) null else group to groupRows
@@ -364,8 +359,8 @@ fun AppRowItem(
             }
             Spacer(Modifier.height(2.dp))
             Text(
-                "${row.packageName} · ${row.group.label}" +
-                    (if (row.managed) " · ${row.timeoutMinutes?.let { "$it 分钟" } ?: "全局"}" else ""),
+                "${row.packageName}\n${row.group.label}" +
+                    (if (row.managed) "\n${row.timeoutMinutes?.let { "$it 分钟" } ?: "全局"}" else ""),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
