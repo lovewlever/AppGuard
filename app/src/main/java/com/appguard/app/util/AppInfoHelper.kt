@@ -1,0 +1,134 @@
+package com.appguard.app.util
+
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+
+/** 应用分组：列表按这三类展示与筛选。 */
+enum class AppGroup(val label: String) {
+    SYSTEM("系统应用"),
+    USER("用户应用"),
+    FRAMEWORK("框架应用")
+}
+
+data class AppEntry(
+    val packageName: String,
+    val label: String,
+    val systemApp: Boolean,
+    val group: AppGroup,
+    val enabled: Boolean
+)
+
+object AppInfoHelper {
+
+    private val SYSTEM_PARTITIONS = arrayOf(
+        "/system/", "/vendor/", "/product/", "/system_ext/", "/odm/", "/oem/"
+    )
+
+    /**
+     * 分组规则：
+     * - 框架应用：平台核心包（android / com.android.* / android.* / java.*）
+     *   且位于系统分区、系统 UID 或带系统标志；或源路径在 /system/framework/
+     * - 系统应用：系统分区预装 / UID < 10000 / FLAG_SYSTEM，且不属于框架
+     * - 用户应用：其余（通常是 /data/app 下用户安装的第三方 app）
+     */
+    fun classifyGroup(ai: ApplicationInfo): AppGroup {
+        val pkg = ai.packageName
+        val source = ai.sourceDir.orEmpty()
+        val inSystemPartition = SYSTEM_PARTITIONS.any { source.startsWith(it) }
+        val inFrameworkDir = source.contains("/framework/")
+        val isPlatformNamespace = pkg == "android" ||
+            pkg.startsWith("com.android.") ||
+            pkg.startsWith("android.") ||
+            pkg.startsWith("java.")
+        val isSystemUid = ai.uid in 1 until 10000
+        val isSystemApp = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0 ||
+            (ai.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+
+        if (inFrameworkDir || (isPlatformNamespace && (isSystemUid || inSystemPartition || isSystemApp))) {
+            return AppGroup.FRAMEWORK
+        }
+        if (isSystemApp || inSystemPartition || isSystemUid) return AppGroup.SYSTEM
+        return AppGroup.USER
+    }
+
+    /** 结合 enabled 标志与系统启用设置，避免只读缓存字段导致状态判断偏差。 */
+    private fun isActuallyEnabled(pm: PackageManager, pkg: String, ai: ApplicationInfo): Boolean {
+        val setting = try {
+            pm.getApplicationEnabledSetting(pkg)
+        } catch (t: Throwable) {
+            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+        }
+        val disabledBySetting = setting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+            setting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+            setting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+        return ai.enabled && !disabledBySetting
+    }
+
+    /** 列出设备上全部 app（含系统 app、已停用 app）。需要 QUERY_ALL_PACKAGES。 */
+    fun listAll(context: Context): List<AppEntry> {
+        val pm = context.packageManager
+        val flags = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_UNINSTALLED_PACKAGES
+        val packages: List<PackageInfo> = try {
+            @Suppress("DEPRECATION")
+            pm.getInstalledPackages(flags)
+        } catch (t: Throwable) {
+            @Suppress("DEPRECATION")
+            pm.getInstalledPackages(0)
+        }
+        return packages.mapNotNull { pi ->
+            val ai: ApplicationInfo = pi.applicationInfo ?: return@mapNotNull null
+            val label = try {
+                ai.loadLabel(pm).toString()
+            } catch (t: Throwable) {
+                pi.packageName
+            }
+            AppEntry(
+                packageName = pi.packageName,
+                label = label,
+                systemApp = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
+                group = classifyGroup(ai),
+                enabled = isActuallyEnabled(pm, pi.packageName, ai)
+            )
+        }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+    }
+
+    /** 读取单个包的信息（含已停用 app），用于只刷新一行，避免重新扫描整份列表。 */
+    fun entryFor(context: Context, packageName: String): AppEntry? {
+        val pm = context.packageManager
+        return try {
+            val ai = pm.getApplicationInfo(packageName, PackageManager.MATCH_DISABLED_COMPONENTS)
+            val label = try {
+                ai.loadLabel(pm).toString()
+            } catch (t: Throwable) {
+                packageName
+            }
+            AppEntry(
+                packageName = packageName,
+                label = label,
+                systemApp = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
+                group = classifyGroup(ai),
+                enabled = isActuallyEnabled(pm, packageName, ai)
+            )
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    /** 该包名是否为一个可停用的普通 app（排除自身与系统核心）。 */
+    fun isDisableable(packageName: String, context: Context): Boolean {
+        if (packageName == context.packageName) return false
+        if (packageName == "moe.shizuku.privileged.api" || packageName == "com.android.shell") return false
+        return try {
+            val ai = context.packageManager.getApplicationInfo(
+                packageName,
+                PackageManager.MATCH_DISABLED_COMPONENTS
+            )
+            // 系统核心（uid < 10000）不允许动，避免变砖
+            ai.uid >= 10000
+        } catch (t: Throwable) {
+            false
+        }
+    }
+}

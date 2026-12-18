@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">AppGuard</string>
+    <string name="channel_monitor">监控服务</string>
+    <string name="channel_alert">管控通知</string>
+    <string name="notif_monitoring">AppGuard 正在保护</string>
+    <string name="notif_monitoring_text">监控已选应用的后台停留</string>
+    <string name="notif_shizuku_lost">Shizuku 未授权</string>
+    <string name="notif_shizuku_lost_text">已停用的应用无法打开，点此重新授权</string>
+    <string name="notif_auto_disabled">已自动停用 %1$s</string>
+    <string name="notif_auto_disabled_text">新增应用已自动选中并停用，点击「取消」可启用并移出名单</string>
+    <string name="action_cancel">取消</string>
+</resources>

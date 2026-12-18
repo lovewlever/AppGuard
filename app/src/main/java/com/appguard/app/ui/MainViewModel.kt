@@ -1,0 +1,508 @@
+package com.appguard.app.ui
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.appguard.app.AppGuardApp
+import com.appguard.app.data.ManagedApp
+import com.appguard.app.data.Settings
+import com.appguard.app.engine.AppEvents
+import com.appguard.app.engine.ExecutorClient
+import com.appguard.app.engine.PackageChange
+import com.appguard.app.util.AppGroup
+import com.appguard.app.util.AppInfoHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
+
+data class AppRow(
+    val packageName: String,
+    val label: String,
+    val group: AppGroup,
+    val actualEnabled: Boolean,      // 系统真实启用状态
+    val managed: Boolean,            // 是否在已选名单
+    val timeoutMinutes: Int?,        // 子上限
+    val icon: Bitmap? = null
+)
+
+data class UiState(
+    val loading: Boolean = true,
+    val query: String = "",
+    val groupFilter: AppGroup? = null,
+    val rows: List<AppRow> = emptyList(),
+    val shizukuReady: Boolean = false,
+    val globalTimeout: Int = Settings.DEFAULT_TIMEOUT,
+    val autoDisableNew: Boolean = true,
+    val message: String? = null
+)
+
+class MainViewModel(private val context: Context) : ViewModel() {
+
+    private val dao = AppGuardApp.database.managedAppDao()
+    private val settings = Settings.get(context)
+    private val executor = ExecutorClient.get(context)
+
+    private val _ui = MutableStateFlow(UiState())
+    val ui: StateFlow<UiState> = _ui.asStateFlow()
+
+    init {
+        // 后台服务/通知/新装广播改动某个 app 后，只同步对应的那一行
+        viewModelScope.launch {
+            AppEvents.changes.collect { change -> syncPackage(change) }
+        }
+        refresh()
+        executor.addConnectionListener { connected ->
+            _ui.value = _ui.value.copy(shizukuReady = connected)
+        }
+        // 启动时若 Shizuku binder 已就绪（用户先进 Shizuku 授权的场景），主动连一次
+        try {
+            if (Shizuku.pingBinder()) viewModelScope.launch { connectShizuku() }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 首次/手动全量加载：扫描应用列表和加载图标全部放在 IO 协程，不阻塞主线程。 */
+    fun refresh() {
+        viewModelScope.launch {
+            _ui.value = _ui.value.copy(loading = true)
+            val rows = withContext(Dispatchers.IO) {
+                val managedMap = dao.all().associateBy { it.packageName }
+                val pm = context.packageManager
+                AppInfoHelper.listAll(context).map { e ->
+                    val m = managedMap[e.packageName]
+                    AppRow(
+                        packageName = e.packageName,
+                        label = e.label,
+                        group = e.group,
+                        actualEnabled = e.enabled,
+                        managed = m != null,
+                        timeoutMinutes = m?.timeoutMinutes,
+                        icon = loadIcon(pm, e.packageName)
+                    )
+                }
+            }
+            _ui.value = _ui.value.copy(
+                loading = false,
+                rows = rows,
+                shizukuReady = executor.isReady(),
+                globalTimeout = settings.globalTimeoutMinutes,
+                autoDisableNew = settings.autoDisableNewApps
+            )
+        }
+    }
+
+    fun setQuery(q: String) {
+        _ui.value = _ui.value.copy(query = q)
+    }
+
+    /** null 表示不按分组筛选。 */
+    fun setGroupFilter(group: AppGroup?) {
+        _ui.value = _ui.value.copy(groupFilter = group)
+    }
+
+    private fun loadIcon(pm: PackageManager, pkg: String): Bitmap? = try {
+        val ai = pm.getApplicationInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS)
+        val drawable: Drawable = pm.getApplicationIcon(ai)
+        drawableToBitmap(drawable)
+    } catch (t: Throwable) {
+        null
+    }
+
+    private fun drawableToBitmap(drawable: Drawable): Bitmap {
+        if (drawable is android.graphics.drawable.BitmapDrawable && drawable.bitmap != null) {
+            return drawable.bitmap
+        }
+        val w = if (drawable.intrinsicWidth > 0) drawable.intrinsicWidth else 96
+        val h = if (drawable.intrinsicHeight > 0) drawable.intrinsicHeight else 96
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        return bitmap
+    }
+
+    /** 只替换指定 package 的那一行，其它行与图标保持原对象不变。 */
+    private fun updateRow(packageName: String, transform: (AppRow) -> AppRow) {
+        val current = _ui.value
+        if (current.rows.none { it.packageName == packageName }) return
+        _ui.value = current.copy(
+            rows = current.rows.map { row ->
+                if (row.packageName == packageName) transform(row) else row
+            }
+        )
+    }
+
+    /** 处理后台服务/广播发来的单个 app 变更事件，只同步这一行。 */
+    private suspend fun syncPackage(change: PackageChange) {
+        val pkg = change.packageName
+        val (managed, entry) = withContext(Dispatchers.IO) {
+            dao.get(pkg) to AppInfoHelper.entryFor(context, pkg)
+        }
+        val exists = _ui.value.rows.any { it.packageName == pkg }
+
+        if (entry == null) {
+            if (exists) {
+                if (managed == null) {
+                    _ui.value = _ui.value.copy(
+                        rows = _ui.value.rows.filterNot { it.packageName == pkg }
+                    )
+                } else {
+                    updateRow(pkg) {
+                        it.copy(
+                            actualEnabled = change.actualEnabled ?: false,
+                            managed = true,
+                            timeoutMinutes = managed.timeoutMinutes
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        val actualEnabled = change.actualEnabled ?: entry.enabled
+        if (exists) {
+            updateRow(pkg) {
+                it.copy(
+                    label = entry.label,
+                    group = entry.group,
+                    actualEnabled = actualEnabled,
+                    managed = managed != null,
+                    timeoutMinutes = managed?.timeoutMinutes
+                )
+            }
+        } else if (managed != null) {
+            // 新装 app 被自动选中并停用：只补这一行，不重扫整份列表
+            val icon = withContext(Dispatchers.IO) { loadIcon(context.packageManager, pkg) }
+            if (_ui.value.rows.none { it.packageName == pkg }) {
+                val newRow = AppRow(
+                    packageName = pkg,
+                    label = entry.label,
+                    group = entry.group,
+                    actualEnabled = actualEnabled,
+                    managed = true,
+                    timeoutMinutes = managed.timeoutMinutes,
+                    icon = icon
+                )
+                val rows = (_ui.value.rows + newRow)
+                    .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+                _ui.value = _ui.value.copy(rows = rows)
+            }
+        }
+    }
+
+    /** 勾选/取消「已选」。只更新当前行；勾选时不改变 app 当前启用状态。 */
+    fun toggleManaged(row: AppRow, enable: Boolean) {
+        val pkg = row.packageName
+        viewModelScope.launch {
+            if (enable) {
+                val actualEnabled = withContext(Dispatchers.IO) {
+                    if (!AppInfoHelper.isDisableable(pkg, context)) {
+                        null
+                    } else {
+                        AppInfoHelper.entryFor(context, pkg)?.enabled ?: row.actualEnabled
+                    }
+                }
+                if (actualEnabled == null) {
+                    toast("该系统应用不可选")
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
+                    dao.insert(
+                        ManagedApp(
+                            packageName = pkg,
+                            label = row.label,
+                            enabledNow = actualEnabled
+                        )
+                    )
+                }
+                updateRow(pkg) {
+                    it.copy(
+                        actualEnabled = actualEnabled,
+                        managed = true,
+                        timeoutMinutes = null
+                    )
+                }
+            } else {
+                withContext(Dispatchers.IO) { dao.delete(pkg) }
+                updateRow(pkg) {
+                    it.copy(managed = false, timeoutMinutes = null)
+                }
+            }
+        }
+    }
+
+    /**
+     * 点击图标：读取 PackageManager 的实时状态，不信任列表里可能过期的值。
+     * 若实际已停用则启用（保留在已选名单）；若实际已启用则只提示并修正列表。
+     */
+    fun onIconClick(row: AppRow) {
+        val pkg = row.packageName
+        viewModelScope.launch {
+            val actualEnabled = withContext(Dispatchers.IO) {
+                AppInfoHelper.entryFor(context, pkg)?.enabled
+            }
+            if (actualEnabled == null) {
+                toast("应用不存在或已卸载")
+                syncPackage(PackageChange(pkg, false))
+                return@launch
+            }
+
+            if (actualEnabled) {
+                updateRow(pkg) { it.copy(actualEnabled = true) }
+                val m = withContext(Dispatchers.IO) { dao.get(pkg) }
+                if (m != null && !m.enabledNow) {
+                    withContext(Dispatchers.IO) {
+                        dao.setEnabled(pkg, true)
+                        dao.setBackgroundTime(pkg, 0L)
+                        dao.setInRecents(pkg, false)
+                    }
+                }
+                toast("应用已处于启用状态")
+                return@launch
+            }
+
+            // 先修正行状态；即使随后 Shizuku 不可用，列表也不会继续显示错误的“已启用”
+            updateRow(pkg) { it.copy(actualEnabled = false) }
+
+            if (!ensureShizuku()) return@launch
+            val result = executor.enableApp(pkg)
+            if (result.isSuccess) {
+                val m = withContext(Dispatchers.IO) { dao.get(pkg) }
+                if (m != null) {
+                    withContext(Dispatchers.IO) {
+                        dao.setEnabled(pkg, true)
+                        dao.setBackgroundTime(pkg, 0L)
+                        dao.setInRecents(pkg, false)
+                    }
+                }
+                updateRow(pkg) {
+                    it.copy(
+                        actualEnabled = true,
+                        managed = m != null,
+                        timeoutMinutes = m?.timeoutMinutes ?: it.timeoutMinutes
+                    )
+                }
+                toast("已启用 ${row.label}")
+            } else {
+                toast("启用失败：${result.exceptionOrNull()?.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    /**
+     * 点击已接管/已选名单中的应用：已禁用则先启用，再跳转到该应用；已启用则直接跳转。
+     * 应用仍保留在已选名单中继续管控。
+     */
+    fun openApp(row: AppRow) {
+        val pkg = row.packageName
+        viewModelScope.launch {
+            val actualEnabled = withContext(Dispatchers.IO) {
+                AppInfoHelper.entryFor(context, pkg)?.enabled
+            }
+            if (actualEnabled == null) {
+                toast("应用不存在或已卸载")
+                syncPackage(PackageChange(pkg, false))
+                return@launch
+            }
+
+            var justEnabled = false
+            if (!actualEnabled) {
+                // 先修正行状态；即使随后 Shizuku 不可用，列表也不会继续显示错误的“已启用”
+                updateRow(pkg) { it.copy(actualEnabled = false) }
+                if (!ensureShizuku()) return@launch
+                val result = executor.enableApp(pkg)
+                if (result.isFailure) {
+                    toast("启用失败：${result.exceptionOrNull()?.message ?: "未知错误"}")
+                    return@launch
+                }
+                justEnabled = true
+                val m = withContext(Dispatchers.IO) { dao.get(pkg) }
+                if (m != null) {
+                    withContext(Dispatchers.IO) {
+                        dao.setEnabled(pkg, true)
+                        dao.setBackgroundTime(pkg, 0L)
+                        dao.setInRecents(pkg, false)
+                    }
+                }
+                updateRow(pkg) {
+                    it.copy(
+                        actualEnabled = true,
+                        managed = m != null,
+                        timeoutMinutes = m?.timeoutMinutes ?: it.timeoutMinutes
+                    )
+                }
+            } else {
+                updateRow(pkg) { it.copy(actualEnabled = true) }
+                val m = withContext(Dispatchers.IO) { dao.get(pkg) }
+                if (m != null && !m.enabledNow) {
+                    withContext(Dispatchers.IO) {
+                        dao.setEnabled(pkg, true)
+                        dao.setBackgroundTime(pkg, 0L)
+                        dao.setInRecents(pkg, false)
+                    }
+                }
+            }
+
+            val launched = launchApp(pkg, waitForEnable = justEnabled)
+            if (!launched) {
+                toast("无法打开 ${row.label}：未找到可启动的界面")
+            }
+        }
+    }
+
+    /** 启动目标应用的启动页；刚启用后系统包状态有短暂延迟，轮询等待其可启动。 */
+    private suspend fun launchApp(pkg: String, waitForEnable: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            val pm = context.packageManager
+            val attempts = if (waitForEnable) 30 else 1
+            for (i in 0 until attempts) {
+                val intent = pm.getLaunchIntentForPackage(pkg)
+                if (intent != null) {
+                    intent.addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                    )
+                    try {
+                        context.startActivity(intent)
+                        return@withContext true
+                    } catch (_: Throwable) {
+                        // 系统尚未完成启用，稍后重试
+                    }
+                }
+                if (i < attempts - 1) Thread.sleep(100)
+            }
+            false
+        }
+
+    /** 「已选名单」里手动立即禁用：调用 Shizuku 停用该应用并同步当前行状态。 */
+    fun disableApp(row: AppRow) {
+        val pkg = row.packageName
+        viewModelScope.launch {
+            val actualEnabled = withContext(Dispatchers.IO) {
+                AppInfoHelper.entryFor(context, pkg)?.enabled
+            }
+            if (actualEnabled == null) {
+                toast("应用不存在或已卸载")
+                syncPackage(PackageChange(pkg, false))
+                return@launch
+            }
+            if (!actualEnabled) {
+                updateRow(pkg) { it.copy(actualEnabled = false) }
+                toast("${row.label} 已处于禁用状态")
+                return@launch
+            }
+
+            if (!ensureShizuku()) return@launch
+            val result = executor.disableApp(pkg)
+            if (result.isSuccess) {
+                withContext(Dispatchers.IO) {
+                    dao.setEnabled(pkg, false)
+                    dao.setBackgroundTime(pkg, 0L)
+                    dao.setInRecents(pkg, false)
+                }
+                updateRow(pkg) { it.copy(actualEnabled = false) }
+                toast("已禁用 ${row.label}")
+            } else {
+                toast("禁用失败：${result.exceptionOrNull()?.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun setTimeout(row: AppRow, minutes: Int?) {
+        val pkg = row.packageName
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { dao.setTimeout(pkg, minutes) }
+            updateRow(pkg) { rowItem ->
+                if (rowItem.managed) rowItem.copy(timeoutMinutes = minutes) else rowItem
+            }
+        }
+    }
+
+    fun setGlobalTimeout(minutes: Int) {
+        settings.globalTimeoutMinutes = minutes
+        _ui.value = _ui.value.copy(globalTimeout = settings.globalTimeoutMinutes)
+    }
+
+    fun setAutoDisableNew(enabled: Boolean) {
+        settings.autoDisableNewApps = enabled
+        _ui.value = _ui.value.copy(autoDisableNew = settings.autoDisableNewApps)
+    }
+
+    fun requestShizukuPermission() {
+        if (!Shizuku.pingBinder()) {
+            toast("未检测到 Shizuku，请先安装并启动 Shizuku")
+            return
+        }
+        if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+            viewModelScope.launch { connectShizuku() }
+        } else {
+            Shizuku.requestPermission(1001)
+        }
+    }
+
+    fun onShizukuResult(granted: Boolean) {
+        if (granted) {
+            viewModelScope.launch { connectShizuku() }
+        } else {
+            toast("Shizuku 授权被拒绝")
+        }
+    }
+
+    /** Shizuku 服务进程连上后立即尝试绑定，无需用户再点一次。 */
+    fun onBinderReceived() {
+        viewModelScope.launch {
+            if (!executor.isReady()) connectShizuku()
+        }
+    }
+
+    /** Shizuku 服务断开，状态条变红。 */
+    fun onBinderDead() {
+        _ui.value = _ui.value.copy(shizukuReady = false)
+    }
+
+    private suspend fun connectShizuku(): Boolean {
+        val ok = executor.bind()
+        if (ok) {
+            _ui.value = _ui.value.copy(shizukuReady = true)
+            toast("Shizuku 已连接")
+            com.appguard.app.engine.MonitorService.start(context)
+        } else {
+            // 显示具体失败原因，而不是笼统的"连接失败"
+            toast("Shizuku 连接失败：${executor.lastError.ifBlank { "未知原因" }}")
+        }
+        return ok
+    }
+
+    /** 供设置页诊断面板读取的近期连接日志。 */
+    fun connectionLogs(): List<String> = executor.recentLogs()
+
+    private suspend fun ensureShizuku(): Boolean {
+        if (executor.isReady()) return true
+        return connectShizuku()
+    }
+
+    private fun toast(msg: String) {
+        _ui.value = _ui.value.copy(message = msg)
+    }
+
+    fun consumeMessage() {
+        _ui.value = _ui.value.copy(message = null)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    class Factory(private val context: Context) : ViewModelProvider.Factory {
+        override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
+            return MainViewModel(context) as T
+        }
+    }
+}
