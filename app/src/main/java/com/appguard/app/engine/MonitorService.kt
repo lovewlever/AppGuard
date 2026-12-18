@@ -203,7 +203,10 @@ class MonitorService : Service() {
         for (e in freshProcs) {
             val pkg = e.processName.substringBefore(':').trim()
             if (pkg.isEmpty()) continue
-            val nonUser = if (e.type == "activity") {
+            // 用户点击桌面/最近任务冷启动时，Android 14 的 am_proc_start 类型是
+            // "next-top-activity"（部分 ROM 为 "top-activity"/"activity"），都按 activity 启动处理
+            val isActivityStart = e.type.contains("activity", ignoreCase = true)
+            val nonUser = if (isActivityStart) {
                 val matching = recentActivityCreates.filter {
                     it.packageName == pkg && abs(it.tsMs - e.tsMs) <= ACTIVITY_MATCH_WINDOW_MS
                 }

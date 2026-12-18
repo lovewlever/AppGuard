@@ -265,10 +265,29 @@ class MainViewModel(private val context: Context) : ViewModel() {
                     )
                 }
             } else {
+                // 从已选名单移除前先确保应用处于启用状态：若已禁用先启用，失败则不执行移出
+                val actualEnabled = withContext(Dispatchers.IO) {
+                    AppInfoHelper.entryFor(context, pkg)?.enabled
+                }
+                if (actualEnabled == false) {
+                    updateRow(pkg) { it.copy(actualEnabled = false) }
+                    if (!ensureShizuku()) return@launch
+                    val result = executor.enableApp(pkg)
+                    if (result.isFailure) {
+                        toast("启用失败：${result.exceptionOrNull()?.message ?: "未知错误"}")
+                        return@launch
+                    }
+                }
                 withContext(Dispatchers.IO) { dao.delete(pkg) }
                 updateRow(pkg) {
-                    it.copy(managed = false, timeoutMinutes = null, backgroundSinceMs = 0L)
+                    it.copy(
+                        actualEnabled = true,
+                        managed = false,
+                        timeoutMinutes = null,
+                        backgroundSinceMs = 0L
+                    )
                 }
+                if (actualEnabled == false) toast("已启用并移出 ${row.label}")
             }
         }
     }
