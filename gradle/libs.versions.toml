@@ -1,16 +1,17 @@
 [versions]
-agp = "8.9.1"
-coreKtx = "1.16.0"
+agp = "9.5.3"
+coilCompose = "3.7.0"
+coreKtx = "1.20.0"
 gson = "2.15.0"
 junit = "4.13.2"
 junitVersion = "1.3.0"
 espressoCore = "3.7.0"
-lifecycleRuntimeKtx = "2.10.0"
-activityCompose = "1.10.1"
-kotlin = "2.1.20"
-composeBom = "2025.11.01"
-navigation3Runtime = "1.0.1"
-navigation3Ui = "1.0.1"
+lifecycleRuntimeKtx = "2.11.1"
+activityCompose = "1.13.0"
+kotlin = "2.5.0"
+composeBom = "2026.12.00"
+navigation3Runtime = "1.2.2"
+navigation3Ui = "1.2.2"
 pagingRuntime = "3.5.3"
 ppbasiccalculatekit = "1.1.1"
 ppbluetoothkit = "4.6.25"
@@ -18,12 +19,12 @@ ppcalculatekit = "4.6.25"
 lefuPpbasekit = "4.6.25"
 bluetoothkit = "1.5.5"
 koin = "4.2.2"
-koin-plugin = "1.2.1"
-ksp = "2.1.20-2.0.1"
-room = "2.7.2"
+koin-plugin = "1.2.4"
+ksp = "2.3.6"
+room = "2.8.5"
 shizuku = "13.1.5"
-coroutines = "1.10.2"
-serializationJson = "1.8.0"
+coroutines = "1.11.0"
+serializationJson = "1.13.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -60,7 +61,10 @@ androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref =
 # Kotlinx
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serializationJson" }
-
+#Coil
+coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coilCompose" }
+coil-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coilCompose" }
+#Koin
 koin-android = { module = "io.insert-koin:koin-android", version.ref = "koin" }
 koin-annotations = { module = "io.insert-koin:koin-annotations", version.ref = "koin" }
 koin-androidx-compose = { module = "io.insert-koin:koin-androidx-compose", version.ref = "koin" }

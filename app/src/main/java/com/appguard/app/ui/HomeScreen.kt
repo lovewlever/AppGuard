@@ -74,7 +74,7 @@ fun HomeScreen(vm: MainViewModel, onOpenManage: () -> Unit) {
 
             else -> {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 104.dp),
+                    columns = GridCells.Adaptive(minSize = 90.dp),
                     modifier = Modifier.padding(padding).fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -133,8 +133,6 @@ private fun HomeAppCard(row: AppRow, onClick: () -> Unit) {
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(Modifier.height(6.dp))
-            EnabledLabel(enabled)
         }
     }
 }

@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import coil3.compose.AsyncImage
 import com.appguard.app.engine.MonitorService
 import com.appguard.app.ui.theme.AppGuardTheme
 import com.appguard.app.util.AppGroup
@@ -207,7 +208,7 @@ fun ManageScreen(
                         item(key = "header_${group.name}") {
                             GroupHeader(group = group, count = groupRows.size)
                         }
-                        items(groupRows, key = { it.packageName }) { row ->
+                        items(groupRows, key = { it.packageName }, contentType = { "app_package" }) { row ->
                             val openAction = { vm.openApp(row) }
                             AppRowItem(
                                 row = row,
@@ -296,8 +297,8 @@ fun AppIcon(
         .alpha(if (enabled) 1f else 0.45f)
         .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
     if (row.icon != null) {
-        Image(
-            painter = BitmapPainter(row.icon.asImageBitmap()),
+        AsyncImage(
+            model = row.icon,
             contentDescription = when {
                 clickOpensApp && enabled -> "已启用，点击打开"
                 clickOpensApp && !enabled -> "已禁用，点击启用并打开"
