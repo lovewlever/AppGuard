@@ -93,11 +93,13 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             AppGuardTheme() {
-                AppGuardRoot(
-                    openShizukuGuide = intent?.getBooleanExtra("open_shizuku_guide", false) ?: false,
-                    registerShizukuCallback = { shizukuCallback = it },
-                    registerBinderCallback = { binderCallback = it }
-                )
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    AppGuardRoot(
+                        openShizukuGuide = intent?.getBooleanExtra("open_shizuku_guide", false) ?: false,
+                        registerShizukuCallback = { shizukuCallback = it },
+                        registerBinderCallback = { binderCallback = it }
+                    )
+                }
             }
         }
 
