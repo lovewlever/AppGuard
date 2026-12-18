@@ -17,9 +17,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -39,7 +43,10 @@ import com.appguard.app.engine.MonitorService
 import com.appguard.app.ui.theme.AppGuardTheme
 import com.appguard.app.util.AppGroup
 import com.appguard.app.util.Notifications
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
@@ -125,7 +132,22 @@ fun ManageScreen(
 ) {
     val state by vm.ui.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
-    var tab by remember { mutableIntStateOf(0) }
+    val pagerState = rememberPagerState(pageCount = { 2 })
+    val scope = rememberCoroutineScope()
+    val allListState = rememberLazyListState()
+    val selectedListState = rememberLazyListState()
+
+    // 已选名单每秒刷新一次当前时间，用于实时显示后台禁用倒计时
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val onSelectedPage = pagerState.currentPage == 1
+    LaunchedEffect(onSelectedPage) {
+        if (onSelectedPage) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(1000L)
+            }
+        }
+    }
 
     LaunchedEffect(showSettingsOnStart) {
         if (showSettingsOnStart) {
@@ -158,9 +180,17 @@ fun ManageScreen(
                 onConnect = { vm.requestShizukuPermission() }
             )
 
-            TabRow(selectedTabIndex = tab) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("全部应用") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("已选名单") })
+            TabRow(selectedTabIndex = pagerState.currentPage) {
+                Tab(
+                    selected = pagerState.currentPage == 0,
+                    onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
+                    text = { Text("全部应用") }
+                )
+                Tab(
+                    selected = pagerState.currentPage == 1,
+                    onClick = { scope.launch { pagerState.animateScrollToPage(1) } },
+                    text = { Text("已选名单") }
+                )
             }
 
             Row(
@@ -180,43 +210,55 @@ fun ManageScreen(
             }
 
             if (state.loading) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
             } else {
-                val rows = state.rows.filter { row ->
-                    val passTab = tab == 0 || row.managed
-                    val passGroup = row.group == state.groupFilter
-                    val q = state.query.trim()
-                    val passQuery = q.isEmpty() ||
-                        row.label.contains(q, ignoreCase = true) ||
-                        row.packageName.contains(q, ignoreCase = true)
-                    passTab && passGroup && passQuery
-                }
-                val grouped = listOf(AppGroup.USER, AppGroup.SYSTEM, AppGroup.FRAMEWORK)
-                    .mapNotNull { group ->
-                        val groupRows = rows.filter { it.group == group }
-                        if (groupRows.isEmpty()) null else group to groupRows
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    key = { it }
+                ) { page ->
+                    val isSelectedPage = page == 1
+                    val rows = state.rows.filter { row ->
+                        val passTab = !isSelectedPage || row.managed
+                        val passGroup = row.group == state.groupFilter
+                        val q = state.query.trim()
+                        val passQuery = q.isEmpty() ||
+                            row.label.contains(q, ignoreCase = true) ||
+                            row.packageName.contains(q, ignoreCase = true)
+                        passTab && passGroup && passQuery
                     }
-                LazyColumn(modifier = Modifier.weight(1f)) {
-                    grouped.forEach { (group, groupRows) ->
-                        item(key = "header_${group.name}") {
-                            GroupHeader(group = group, count = groupRows.size)
+                    val grouped = listOf(AppGroup.USER, AppGroup.SYSTEM, AppGroup.FRAMEWORK)
+                        .mapNotNull { group ->
+                            val groupRows = rows.filter { it.group == group }
+                            if (groupRows.isEmpty()) null else group to groupRows
                         }
-                        items(groupRows, key = { it.packageName }, contentType = { "app_package" }) { row ->
-                            val openAction = { vm.openApp(row) }
-                            AppRowItem(
-                                row = row,
-                                onToggleManaged = { vm.toggleManaged(row, it) },
-                                // 已选名单页点击 = 启用(如已禁用)并打开应用；全部应用页保留原“仅启用”行为
-                                onIconClick = if (tab == 1) openAction else ({ vm.onIconClick(row) }),
-                                onLabelClick = if (tab == 1) openAction else null,
-                                clickOpensApp = tab == 1,
-                                showDisableButton = tab == 1,
-                                onDisableClick = { vm.disableApp(row) },
-                                onTimeout = { vm.setTimeout(row, it) }
-                            )
-                            HorizontalDivider()
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        state = if (isSelectedPage) selectedListState else allListState
+                    ) {
+                        grouped.forEach { (group, groupRows) ->
+                            item(key = "header_${group.name}") {
+                                GroupHeader(group = group, count = groupRows.size)
+                            }
+                            items(groupRows, key = { it.packageName }, contentType = { "app_package" }) { row ->
+                                val openAction = { vm.openApp(row) }
+                                AppRowItem(
+                                    row = row,
+                                    onToggleManaged = { vm.toggleManaged(row, it) },
+                                    // 已选名单页点击 = 启用(如已禁用)并打开应用；全部应用页保留原“仅启用”行为
+                                    onIconClick = if (isSelectedPage) openAction else ({ vm.onIconClick(row) }),
+                                    onLabelClick = if (isSelectedPage) openAction else null,
+                                    clickOpensApp = isSelectedPage,
+                                    showDisableButton = isSelectedPage,
+                                    onDisableClick = { vm.disableApp(row) },
+                                    onTimeout = { vm.setTimeout(row, it) },
+                                    nowMs = nowMs,
+                                    globalTimeoutMinutes = state.globalTimeout
+                                )
+                                HorizontalDivider()
+                            }
                         }
                     }
                 }
@@ -321,9 +363,12 @@ fun AppRowItem(
     onLabelClick: (() -> Unit)? = null,
     clickOpensApp: Boolean = false,
     showDisableButton: Boolean = false,
-    onDisableClick: () -> Unit = {}
+    onDisableClick: () -> Unit = {},
+    nowMs: Long = 0L,
+    globalTimeoutMinutes: Int = 5
 ) {
     var showTimeoutDialog by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
     val enabled = row.actualEnabled
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -354,8 +399,6 @@ fun AppRowItem(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                Spacer(Modifier.width(6.dp))
-                EnabledLabel(enabled)
             }
             Spacer(Modifier.height(2.dp))
             Text(
@@ -365,25 +408,62 @@ fun AppRowItem(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (showDisableButton && row.managed) {
-                Spacer(Modifier.height(4.dp))
-                FilledTonalButton(
-                    onClick = onDisableClick,
-                    enabled = enabled,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier.height(32.dp)
-                ) {
+                val countdown = countdownText(row, nowMs, globalTimeoutMinutes)
+                if (countdown != null) {
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        "立即禁用",
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1
+                        text = countdown,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }
         }
-        if (row.managed) {
-            TextButton(onClick = { showTimeoutDialog = true }) { Text("超时") }
+        if (showDisableButton) {
+            // 已选名单页：Switch 下方放操作按钮，超时设置和立即禁用收进二级菜单
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Switch(checked = row.managed, onCheckedChange = onToggleManaged)
+                if (row.managed) {
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.MoreVert,
+                                contentDescription = "更多操作",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("超时设置") },
+                                onClick = {
+                                    menuExpanded = false
+                                    showTimeoutDialog = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("立即禁用") },
+                                enabled = enabled,
+                                onClick = {
+                                    menuExpanded = false
+                                    onDisableClick()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            if (row.managed) {
+                TextButton(onClick = { showTimeoutDialog = true }) { Text("超时") }
+            }
+            Switch(checked = row.managed, onCheckedChange = onToggleManaged)
         }
-        Switch(checked = row.managed, onCheckedChange = onToggleManaged)
     }
     if (showTimeoutDialog) {
         TimeoutDialog(
@@ -394,24 +474,17 @@ fun AppRowItem(
     }
 }
 
-/** 启用/禁用状态标签。 */
-@Composable
-fun EnabledLabel(enabled: Boolean) {
-    val container = if (enabled) MaterialTheme.colorScheme.primaryContainer
-    else MaterialTheme.colorScheme.surfaceVariant
-    val content = if (enabled) MaterialTheme.colorScheme.onPrimaryContainer
-    else MaterialTheme.colorScheme.onSurfaceVariant
-    Surface(
-        color = container,
-        contentColor = content,
-        shape = RoundedCornerShape(4.dp)
-    ) {
-        Text(
-            text = if (enabled) "已启用" else "已禁用",
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-        )
-    }
+/**
+ * 已选名单里的后台禁用倒计时，只返回「分:秒」数字。
+ * 只有 app 已启用且正在后台计时时才显示；前台不计时、未开始计时或已禁用时返回 null 不显示。
+ */
+private fun countdownText(row: AppRow, nowMs: Long, globalTimeoutMinutes: Int): String? {
+    if (!row.actualEnabled || row.backgroundSinceMs <= 0L) return null
+    val limitMs = (row.timeoutMinutes ?: globalTimeoutMinutes) * 60_000L
+    val remainMs = row.backgroundSinceMs + limitMs - nowMs
+    if (remainMs <= 0L) return "00:00"
+    val totalSec = (remainMs + 999L) / 1000L
+    return String.format(Locale.US, "%02d:%02d", totalSec / 60, totalSec % 60)
 }
 
 @Composable

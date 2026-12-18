@@ -33,6 +33,7 @@ data class AppRow(
     val actualEnabled: Boolean,      // 系统真实启用状态
     val managed: Boolean,            // 是否在已选名单
     val timeoutMinutes: Int?,        // 子上限
+    val backgroundSinceMs: Long = 0L, // 进入后台开始计时的时刻（0=未在后台计时）
     val icon: Bitmap? = null
 )
 
@@ -61,6 +62,24 @@ class MainViewModel(private val context: Context) : ViewModel() {
         viewModelScope.launch {
             AppEvents.changes.collect { change -> syncPackage(change) }
         }
+        // 监听数据库里的后台计时时间，已选名单据此实时显示禁用倒计时
+        viewModelScope.launch {
+            dao.flowAll().collect { list ->
+                val sinceMap = list.associate { it.packageName to it.lastBackgroundMs }
+                val current = _ui.value
+                var changed = false
+                val rows = current.rows.map { row ->
+                    val since = sinceMap[row.packageName] ?: 0L
+                    if (row.backgroundSinceMs != since) {
+                        changed = true
+                        row.copy(backgroundSinceMs = since)
+                    } else {
+                        row
+                    }
+                }
+                if (changed) _ui.value = current.copy(rows = rows)
+            }
+        }
         refresh()
         executor.addConnectionListener { connected ->
             _ui.value = _ui.value.copy(shizukuReady = connected)
@@ -88,6 +107,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
                         actualEnabled = e.enabled,
                         managed = m != null,
                         timeoutMinutes = m?.timeoutMinutes,
+                        backgroundSinceMs = m?.lastBackgroundMs ?: 0L,
                         icon = loadIcon(pm, e.packageName)
                     )
                 }
@@ -230,13 +250,14 @@ class MainViewModel(private val context: Context) : ViewModel() {
                     it.copy(
                         actualEnabled = actualEnabled,
                         managed = true,
-                        timeoutMinutes = null
+                        timeoutMinutes = null,
+                        backgroundSinceMs = 0L
                     )
                 }
             } else {
                 withContext(Dispatchers.IO) { dao.delete(pkg) }
                 updateRow(pkg) {
-                    it.copy(managed = false, timeoutMinutes = null)
+                    it.copy(managed = false, timeoutMinutes = null, backgroundSinceMs = 0L)
                 }
             }
         }
@@ -290,7 +311,8 @@ class MainViewModel(private val context: Context) : ViewModel() {
                     it.copy(
                         actualEnabled = true,
                         managed = m != null,
-                        timeoutMinutes = m?.timeoutMinutes ?: it.timeoutMinutes
+                        timeoutMinutes = m?.timeoutMinutes ?: it.timeoutMinutes,
+                        backgroundSinceMs = 0L
                     )
                 }
                 toast("已启用 ${row.label}")
@@ -339,11 +361,12 @@ class MainViewModel(private val context: Context) : ViewModel() {
                     it.copy(
                         actualEnabled = true,
                         managed = m != null,
-                        timeoutMinutes = m?.timeoutMinutes ?: it.timeoutMinutes
+                        timeoutMinutes = m?.timeoutMinutes ?: it.timeoutMinutes,
+                        backgroundSinceMs = 0L
                     )
                 }
             } else {
-                updateRow(pkg) { it.copy(actualEnabled = true) }
+                updateRow(pkg) { it.copy(actualEnabled = true, backgroundSinceMs = 0L) }
                 val m = withContext(Dispatchers.IO) { dao.get(pkg) }
                 if (m != null && !m.enabledNow) {
                     withContext(Dispatchers.IO) {
@@ -397,7 +420,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
                 return@launch
             }
             if (!actualEnabled) {
-                updateRow(pkg) { it.copy(actualEnabled = false) }
+                updateRow(pkg) { it.copy(actualEnabled = false, backgroundSinceMs = 0L) }
                 toast("${row.label} 已处于禁用状态")
                 return@launch
             }
@@ -410,7 +433,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
                     dao.setBackgroundTime(pkg, 0L)
                     dao.setInRecents(pkg, false)
                 }
-                updateRow(pkg) { it.copy(actualEnabled = false) }
+                updateRow(pkg) { it.copy(actualEnabled = false, backgroundSinceMs = 0L) }
                 toast("已禁用 ${row.label}")
             } else {
                 toast("禁用失败：${result.exceptionOrNull()?.message ?: "未知错误"}")

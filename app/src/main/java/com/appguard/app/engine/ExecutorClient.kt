@@ -129,6 +129,12 @@ class ExecutorClient private constructor(private val context: Context) {
         ShellParsers.parseRecents(dumps)
     }
 
+    /** 读取最近的系统事件日志，用于识别应用被非用户/服务方式拉起。 */
+    suspend fun launchEvents(): Result<EventLogBatch> = runCatchingShell {
+        val out = execShell("logcat -b events -d -v epoch -t 400", timeoutMs = 8000L)
+        ShellParsers.parseEventLog(out)
+    }
+
     private inline fun <T> runCatchingShell(block: () -> T): Result<T> {
         if (!isReady()) {
             log(Log.WARN, "调用失败: ready=$ready, ping=${pingBinderSafe()}, lastError=$lastError")

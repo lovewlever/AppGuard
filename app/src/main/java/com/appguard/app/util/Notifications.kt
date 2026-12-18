@@ -94,6 +94,25 @@ object Notifications {
             .build()
     }
 
+    /** 检测到非用户/服务方式启动，已自动加入名单。 */
+    fun nonUserLaunchAdded(context: Context, pkg: String, label: String): android.app.Notification {
+        ensureChannels(context)
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            context, 5, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(context, CHANNEL_ALERT)
+            .setSmallIcon(R.drawable.ic_stat_shield)
+            .setContentTitle(context.getString(R.string.notif_non_user_added, label))
+            .setContentText(context.getString(R.string.notif_non_user_added_text))
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+    }
+
     fun show(context: Context, id: Int, notification: android.app.Notification) {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.notify(id, notification)
@@ -107,4 +126,5 @@ object Notifications {
     const val ID_FOREGROUND = 1001
     const val ID_SHIZUKU_LOST = 1002
     const val ID_NEW_APP_BASE = 2000
+    const val ID_NON_USER_BASE = 3000
 }

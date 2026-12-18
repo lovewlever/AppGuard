@@ -9,4 +9,6 @@
     <string name="notif_auto_disabled">已自动停用 %1$s</string>
     <string name="notif_auto_disabled_text">新增应用已自动选中并停用，点击「取消」可启用并移出名单</string>
     <string name="action_cancel">取消</string>
+    <string name="notif_non_user_added">检测到「%1$s」非用户启动</string>
+    <string name="notif_non_user_added_text">已自动加入已选名单，点击查看</string>
 </resources>
