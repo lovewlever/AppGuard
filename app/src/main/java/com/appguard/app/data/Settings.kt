@@ -25,10 +25,21 @@ class Settings(context: Context) {
         get() = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
         set(value) = prefs.edit().putBoolean(KEY_ONBOARDING_DONE, value).apply()
 
+    /** 被手动「移除且不再自动添加」的包名集合：不参与新装/非用户启动的自动加入。 */
+    fun isAutoAddExcluded(pkg: String): Boolean =
+        prefs.getStringSet(KEY_AUTO_ADD_EXCLUDED, emptySet())?.contains(pkg) == true
+
+    fun setAutoAddExcluded(pkg: String, excluded: Boolean) {
+        val current = (prefs.getStringSet(KEY_AUTO_ADD_EXCLUDED, emptySet()) ?: emptySet()).toMutableSet()
+        val changed = if (excluded) current.add(pkg) else current.remove(pkg)
+        if (changed) prefs.edit().putStringSet(KEY_AUTO_ADD_EXCLUDED, current).apply()
+    }
+
     companion object {
         private const val KEY_GLOBAL_TIMEOUT = "global_timeout_min"
         private const val KEY_AUTO_DISABLE_NEW = "auto_disable_new"
         private const val KEY_ONBOARDING_DONE = "onboarding_done"
+        private const val KEY_AUTO_ADD_EXCLUDED = "auto_add_excluded"
         const val DEFAULT_TIMEOUT = 5
 
         @Volatile

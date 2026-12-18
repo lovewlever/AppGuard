@@ -74,27 +74,40 @@ object Notifications {
             .build()
     }
 
-    /** 新装 app 自动停用通知，带「取消」按钮（启用并移出名单）。 */
-    fun autoDisabled(context: Context, pkg: String, label: String): android.app.Notification {
-        ensureChannels(context)
-        val cancelIntent = Intent(context, CancelDisableReceiver::class.java).apply {
+    /** 构造「取消」/「取消并忽略」按钮的广播 PendingIntent。 */
+    private fun cancelActionIntent(
+        context: Context,
+        pkg: String,
+        ignore: Boolean,
+        requestCode: Int
+    ): PendingIntent {
+        val intent = Intent(context, CancelDisableReceiver::class.java).apply {
             action = CancelDisableReceiver.ACTION_CANCEL
             putExtra("packageName", pkg)
+            putExtra(CancelDisableReceiver.EXTRA_IGNORE, ignore)
         }
-        val cancelPi = PendingIntent.getBroadcast(
-            context, pkg.hashCode(), cancelIntent,
+        return PendingIntent.getBroadcast(
+            context, requestCode, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+    }
+
+    /** 新装 app 自动停用通知，带「取消」与「取消并忽略」按钮。 */
+    fun autoDisabled(context: Context, pkg: String, label: String): android.app.Notification {
+        ensureChannels(context)
+        val cancelPi = cancelActionIntent(context, pkg, ignore = false, requestCode = pkg.hashCode())
+        val ignorePi = cancelActionIntent(context, pkg, ignore = true, requestCode = pkg.hashCode() * 31 + 1)
         return NotificationCompat.Builder(context, CHANNEL_ALERT)
             .setSmallIcon(R.drawable.ic_stat_shield)
             .setContentTitle(context.getString(R.string.notif_auto_disabled, label))
             .setContentText(context.getString(R.string.notif_auto_disabled_text))
             .addAction(0, context.getString(R.string.action_cancel), cancelPi)
+            .addAction(0, context.getString(R.string.action_cancel_ignore), ignorePi)
             .setAutoCancel(true)
             .build()
     }
 
-    /** 检测到非用户/服务方式启动，已自动加入名单。 */
+    /** 检测到非用户/服务方式启动，已自动加入名单；可取消或取消并忽略（今后不再自动添加）。 */
     fun nonUserLaunchAdded(context: Context, pkg: String, label: String): android.app.Notification {
         ensureChannels(context)
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -104,11 +117,15 @@ object Notifications {
             context, 5, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val cancelPi = cancelActionIntent(context, pkg, ignore = false, requestCode = pkg.hashCode() * 31 + 2)
+        val ignorePi = cancelActionIntent(context, pkg, ignore = true, requestCode = pkg.hashCode() * 31 + 3)
         return NotificationCompat.Builder(context, CHANNEL_ALERT)
             .setSmallIcon(R.drawable.ic_stat_shield)
             .setContentTitle(context.getString(R.string.notif_non_user_added, label))
             .setContentText(context.getString(R.string.notif_non_user_added_text))
             .setContentIntent(pi)
+            .addAction(0, context.getString(R.string.action_cancel), cancelPi)
+            .addAction(0, context.getString(R.string.action_cancel_ignore), ignorePi)
             .setAutoCancel(true)
             .build()
     }

@@ -231,6 +231,9 @@ class MonitorService : Service() {
     ) {
         if (pkg == packageName) return
         if (isUserLaunchSource(pkg)) return
+        if (settings.isAutoAddExcluded(pkg)) return
+        if (AppInfoHelper.isGoogleApp(pkg)) return
+        if (AppInfoHelper.isFrameworkApp(this, pkg)) return
         if (!AppInfoHelper.isDisableable(pkg, this)) return
         if (dao.get(pkg) != null) return
         val entry = AppInfoHelper.entryFor(this, pkg) ?: return

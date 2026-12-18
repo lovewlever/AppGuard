@@ -1,6 +1,7 @@
 package com.appguard.app.util
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
@@ -24,6 +25,21 @@ object AppInfoHelper {
 
     private val SYSTEM_PARTITIONS = arrayOf(
         "/system/", "/vendor/", "/product/", "/system_ext/", "/odm/", "/oem/"
+    )
+
+    // 少数 Google 应用不使用 com.google.* 包名
+    private val GOOGLE_OTHER_PACKAGES = setOf(
+        "com.android.vending",
+        "com.android.chrome",
+        "com.android.gms",
+        "com.android.gsf",
+        "com.android.googlequicksearchbox"
+    )
+    private val GOOGLE_OTHER_PREFIXES = arrayOf(
+        "com.android.vending",
+        "com.android.chrome",
+        "com.android.gms",
+        "com.android.gsf"
     )
 
     /**
@@ -113,6 +129,63 @@ object AppInfoHelper {
             )
         } catch (t: Throwable) {
             null
+        }
+    }
+
+    /** 设备上所有带桌面启动入口的包（含当前被停用的应用，启用后即可启动）。 */
+    fun launchablePackages(context: Context): Set<String> {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return try {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(
+                intent,
+                PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_ALL
+            ).mapNotNull { it.activityInfo?.packageName }.toSet()
+        } catch (t: Throwable) {
+            emptySet()
+        }
+    }
+
+    /** 单个包是否有可启动入口（用于增量同步单行）。 */
+    fun isLaunchable(context: Context, packageName: String): Boolean {
+        val pm = context.packageManager
+        return try {
+            val intent = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setPackage(packageName)
+            @Suppress("DEPRECATION")
+            val list = pm.queryIntentActivities(
+                intent,
+                PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_ALL
+            )
+            list.isNotEmpty() || pm.getLaunchIntentForPackage(packageName) != null
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    /** 是否是 Google 系应用（自动加入名单/通知时跳过）。 */
+    fun isGoogleApp(packageName: String): Boolean {
+        val pkg = packageName.trim()
+        if (pkg == "com.google" || pkg.startsWith("com.google.")) return true
+        return pkg in GOOGLE_OTHER_PACKAGES || GOOGLE_OTHER_PREFIXES.any { pkg.startsWith(it) }
+    }
+
+    /** 是否是框架应用（自动加入名单/通知时跳过）。 */
+    fun isFrameworkApp(context: Context, packageName: String): Boolean {
+        return try {
+            val ai = context.packageManager.getApplicationInfo(
+                packageName,
+                PackageManager.MATCH_DISABLED_COMPONENTS
+            )
+            classifyGroup(ai) == AppGroup.FRAMEWORK
+        } catch (t: Throwable) {
+            // 取不到信息时按平台包名兜底
+            packageName == "android" ||
+                packageName.startsWith("com.android.") ||
+                packageName.startsWith("android.") ||
+                packageName.startsWith("java.")
         }
     }
 

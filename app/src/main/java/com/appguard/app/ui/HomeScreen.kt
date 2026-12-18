@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,6 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
@@ -25,63 +29,89 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
-/** 首页：网格展示所有已接管（已选）应用，点击卡片启用并打开该应用，右上角设置进入完整管理页。 */
+/** 首页：顶部 TabRow + 左右滑动切换「已接管应用 / 所有应用」网格，右上角设置进入完整管理页。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(vm: MainViewModel, onOpenManage: () -> Unit) {
     val state by vm.ui.collectAsState()
-    val managedRows = state.rows.filter { it.managed }
+    // 首页两个网格都只展示有桌面启动入口的应用：已接管列表同样过滤掉无启动入口的组件
+    val managedRows = state.rows.filter { it.managed && it.launchable }
+    val allRows = state.rows.filter { it.launchable }
+    val pagerState = rememberPagerState(pageCount = { 2 })
+    val scope = rememberCoroutineScope()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("已接管应用") },
-                actions = {
-                    IconButton(onClick = onOpenManage) {
-                        Icon(Icons.Filled.Settings, contentDescription = "设置")
+    Scaffold { padding ->
+        Column(modifier = Modifier.padding(padding).fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TabRow(
+                    selectedTabIndex = pagerState.currentPage,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Tab(
+                        selected = pagerState.currentPage == 0,
+                        onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
+                        text = { Text("已接管应用") }
+                    )
+                    Tab(
+                        selected = pagerState.currentPage == 1,
+                        onClick = { scope.launch { pagerState.animateScrollToPage(1) } },
+                        text = { Text("所有应用") }
+                    )
+                }
+                IconButton(onClick = onOpenManage) {
+                    Icon(Icons.Filled.Settings, contentDescription = "设置")
+                }
+            }
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) { page ->
+                when {
+                    state.loading -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
                     }
-                }
-            )
-        }
-    ) { padding ->
-        when {
-            state.loading -> {
-                Box(
-                    modifier = Modifier.padding(padding).fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator()
-                }
-            }
 
-            managedRows.isEmpty() -> {
-                EmptyHome(
-                    modifier = Modifier.padding(padding),
-                    onOpenManage = onOpenManage
-                )
-            }
+                    page == 0 && managedRows.isEmpty() -> {
+                        EmptyHome(onOpenManage = onOpenManage)
+                    }
 
-            else -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 90.dp),
-                    modifier = Modifier.padding(padding).fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(managedRows, key = { it.packageName }) { row ->
-                        HomeAppCard(row = row, onClick = { vm.openApp(row) })
+                    else -> {
+                        val rows = if (page == 0) managedRows else allRows
+                        val gridState = rememberLazyGridState()
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 90.dp),
+                            state = gridState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(rows, key = { it.packageName }) { row ->
+                                HomeAppCard(row = row, onClick = { vm.openApp(row) })
+                            }
+                        }
                     }
                 }
             }
@@ -90,7 +120,7 @@ fun HomeScreen(vm: MainViewModel, onOpenManage: () -> Unit) {
 }
 
 @Composable
-private fun EmptyHome(modifier: Modifier, onOpenManage: () -> Unit) {
+private fun EmptyHome(modifier: Modifier = Modifier, onOpenManage: () -> Unit) {
     Column(
         modifier = modifier.fillMaxSize().padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

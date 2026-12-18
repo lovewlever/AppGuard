@@ -34,6 +34,7 @@ data class AppRow(
     val managed: Boolean,            // 是否在已选名单
     val timeoutMinutes: Int?,        // 子上限
     val backgroundSinceMs: Long = 0L, // 进入后台开始计时的时刻（0=未在后台计时）
+    val launchable: Boolean = false, // 是否有桌面启动入口
     val icon: Bitmap? = null
 )
 
@@ -98,6 +99,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
             val rows = withContext(Dispatchers.IO) {
                 val managedMap = dao.all().associateBy { it.packageName }
                 val pm = context.packageManager
+                val launchable = AppInfoHelper.launchablePackages(context)
                 AppInfoHelper.listAll(context).map { e ->
                     val m = managedMap[e.packageName]
                     AppRow(
@@ -108,6 +110,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
                         managed = m != null,
                         timeoutMinutes = m?.timeoutMinutes,
                         backgroundSinceMs = m?.lastBackgroundMs ?: 0L,
+                        launchable = e.packageName in launchable,
                         icon = loadIcon(pm, e.packageName)
                     )
                 }
@@ -203,7 +206,12 @@ class MainViewModel(private val context: Context) : ViewModel() {
             }
         } else if (managed != null) {
             // 新装 app 被自动选中并停用：只补这一行，不重扫整份列表
-            val icon = withContext(Dispatchers.IO) { loadIcon(context.packageManager, pkg) }
+            val icon = withContext(Dispatchers.IO) {
+                loadIcon(context.packageManager, pkg)
+            }
+            val launchable = withContext(Dispatchers.IO) {
+                AppInfoHelper.isLaunchable(context, pkg)
+            }
             if (_ui.value.rows.none { it.packageName == pkg }) {
                 val newRow = AppRow(
                     packageName = pkg,
@@ -212,6 +220,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
                     actualEnabled = actualEnabled,
                     managed = true,
                     timeoutMinutes = managed.timeoutMinutes,
+                    launchable = launchable,
                     icon = icon
                 )
                 val rows = (_ui.value.rows + newRow)
@@ -238,6 +247,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
                     return@launch
                 }
                 withContext(Dispatchers.IO) {
+                    settings.setAutoAddExcluded(pkg, false)
                     dao.insert(
                         ManagedApp(
                             packageName = pkg,
@@ -406,6 +416,94 @@ class MainViewModel(private val context: Context) : ViewModel() {
             }
             false
         }
+
+    /** 从已选名单移除，并标记为不再自动加入（新装/非用户启动都不会再自动添加）；若已禁用会先启用。 */
+    fun removeFromManagedAndExclude(row: AppRow) {
+        val pkg = row.packageName
+        viewModelScope.launch {
+            val actualEnabled = withContext(Dispatchers.IO) {
+                AppInfoHelper.entryFor(context, pkg)?.enabled
+            }
+            if (actualEnabled == null) {
+                toast("应用不存在或已卸载")
+                syncPackage(PackageChange(pkg, false))
+                return@launch
+            }
+            if (!actualEnabled) {
+                updateRow(pkg) { it.copy(actualEnabled = false) }
+                if (!ensureShizuku()) return@launch
+                val result = executor.enableApp(pkg)
+                if (result.isFailure) {
+                    toast("启用失败：${result.exceptionOrNull()?.message ?: "未知错误"}")
+                    return@launch
+                }
+            }
+            withContext(Dispatchers.IO) {
+                dao.delete(pkg)
+                settings.setAutoAddExcluded(pkg, true)
+            }
+            updateRow(pkg) {
+                it.copy(
+                    actualEnabled = true,
+                    managed = false,
+                    timeoutMinutes = null,
+                    backgroundSinceMs = 0L
+                )
+            }
+            toast("已启用并移除 ${row.label}，不再自动加入")
+        }
+    }
+
+    /**
+     * 「全部应用」页手动启用/停用单个应用，不加入、不移出已选名单。
+     * 已选名单中的应用被手动停用/启用时同步数据库状态，避免监控误判。
+     */
+    fun setEnabledManually(row: AppRow, enable: Boolean) {
+        val pkg = row.packageName
+        viewModelScope.launch {
+            val actualEnabled = withContext(Dispatchers.IO) {
+                AppInfoHelper.entryFor(context, pkg)?.enabled
+            }
+            if (actualEnabled == null) {
+                toast("应用不存在或已卸载")
+                syncPackage(PackageChange(pkg, false))
+                return@launch
+            }
+            if (actualEnabled == enable) {
+                updateRow(pkg) { it.copy(actualEnabled = actualEnabled) }
+                toast("${row.label} 已处于${if (enable) "启用" else "禁用"}状态")
+                return@launch
+            }
+            if (!enable && !AppInfoHelper.isDisableable(pkg, context)) {
+                toast("该系统应用不可手动停用")
+                return@launch
+            }
+            if (!ensureShizuku()) return@launch
+            val result = if (enable) executor.enableApp(pkg) else executor.disableApp(pkg)
+            if (result.isSuccess) {
+                val m = withContext(Dispatchers.IO) { dao.get(pkg) }
+                if (m != null) {
+                    withContext(Dispatchers.IO) {
+                        dao.setEnabled(pkg, enable)
+                        dao.setBackgroundTime(pkg, 0L)
+                        if (!enable) dao.setInRecents(pkg, false)
+                    }
+                }
+                updateRow(pkg) {
+                    it.copy(
+                        actualEnabled = enable,
+                        backgroundSinceMs = if (enable) it.backgroundSinceMs else 0L
+                    )
+                }
+                toast("${row.label} 已${if (enable) "启用" else "停用"}")
+            } else {
+                toast(
+                    "${if (enable) "启用" else "停用"}失败：" +
+                        (result.exceptionOrNull()?.message ?: "未知错误")
+                )
+            }
+        }
+    }
 
     /** 「已选名单」里手动立即禁用：调用 Shizuku 停用该应用并同步当前行状态。 */
     fun disableApp(row: AppRow) {

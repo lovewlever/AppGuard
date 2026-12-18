@@ -253,6 +253,9 @@ fun ManageScreen(
                                     clickOpensApp = isSelectedPage,
                                     showDisableButton = isSelectedPage,
                                     onDisableClick = { vm.disableApp(row) },
+                                    onRemoveForever = { vm.removeFromManagedAndExclude(row) },
+                                    showManualToggle = !isSelectedPage,
+                                    onManualToggle = { enable -> vm.setEnabledManually(row, enable) },
                                     onTimeout = { vm.setTimeout(row, it) },
                                     nowMs = nowMs,
                                     globalTimeoutMinutes = state.globalTimeout
@@ -364,6 +367,9 @@ fun AppRowItem(
     clickOpensApp: Boolean = false,
     showDisableButton: Boolean = false,
     onDisableClick: () -> Unit = {},
+    onRemoveForever: () -> Unit = {},
+    showManualToggle: Boolean = false,
+    onManualToggle: (Boolean) -> Unit = {},
     nowMs: Long = 0L,
     globalTimeoutMinutes: Int = 5
 ) {
@@ -454,6 +460,13 @@ fun AppRowItem(
                                     onDisableClick()
                                 }
                             )
+                            DropdownMenuItem(
+                                text = { Text("移除且不再自动添加") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRemoveForever()
+                                }
+                            )
                         }
                     }
                 }
@@ -461,6 +474,12 @@ fun AppRowItem(
         } else {
             if (row.managed) {
                 TextButton(onClick = { showTimeoutDialog = true }) { Text("超时") }
+            }
+            if (showManualToggle) {
+                // 全部应用页：不加入名单也可手动启用/停用
+                TextButton(onClick = { onManualToggle(!enabled) }) {
+                    Text(if (enabled) "停用" else "启用")
+                }
             }
             Switch(checked = row.managed, onCheckedChange = onToggleManaged)
         }

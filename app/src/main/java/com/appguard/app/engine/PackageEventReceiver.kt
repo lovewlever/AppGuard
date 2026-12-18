@@ -28,6 +28,9 @@ class PackageEventReceiver : BroadcastReceiver() {
         AppGuardApp.init(appContext)
         val settings = Settings.get(appContext)
         if (!settings.autoDisableNewApps) return
+        if (settings.isAutoAddExcluded(pkg)) return
+        if (AppInfoHelper.isGoogleApp(pkg)) return
+        if (AppInfoHelper.isFrameworkApp(appContext, pkg)) return
         if (!AppInfoHelper.isDisableable(pkg, appContext)) return
 
         // goAsync 让广播在协程里异步处理
