@@ -7,9 +7,9 @@
     <string name="notif_shizuku_lost">Shizuku 未授权</string>
     <string name="notif_shizuku_lost_text">已停用的应用无法打开，点此重新授权</string>
     <string name="notif_auto_disabled">已自动停用 %1$s</string>
-    <string name="notif_auto_disabled_text">新增应用已自动选中并停用，取消可启用并移出名单，取消并忽略后不再自动添加</string>
+    <string name="notif_auto_disabled_text">新增应用已自动选中并停用，点击「取消并忽略」可启用、移出名单且不再自动添加</string>
     <string name="action_cancel">取消</string>
     <string name="action_cancel_ignore">取消并忽略</string>
     <string name="notif_non_user_added">检测到「%1$s」非用户启动</string>
-    <string name="notif_non_user_added_text">已自动加入已选名单，取消并忽略后不再自动添加</string>
+    <string name="notif_non_user_added_text">已自动加入已选名单，点击「取消并忽略」可移出名单且不再自动添加</string>
 </resources>
