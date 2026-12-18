@@ -180,21 +180,29 @@ class ExecutorClient private constructor(private val context: Context) {
 
         // 自行轮询退出状态：ShizukuRemoteProcess 在进程未退出时抛 IllegalArgumentException
         // （而不是标准 Process 的 IllegalThreadStateException），JDK 默认的带超时 waitFor 不兼容。
-        if (!waitForExit(process, timeoutMs)) {
+        val exitCode = waitForExit(process, timeoutMs)
+        if (exitCode == null) {
             try { process.destroy() } catch (_: Throwable) {}
             reader.join(500)
             throw IllegalStateException("命令执行超时（${timeoutMs}ms）: $command")
         }
         reader.join(1000)
-        return synchronized(output) { output.toString() }
+        val text = synchronized(output) { output.toString() }
+        // 之前忽略退出码会把 pm 执行失败（如 exit=255）当成成功，导致名单状态与实际不一致
+        if (exitCode != 0) {
+            throw IllegalStateException(
+                "命令执行失败(exit=$exitCode): ${text.trim().take(300).ifBlank { command }}"
+            )
+        }
+        return text
     }
 
-    private fun waitForExit(process: Process, timeoutMs: Long): Boolean {
+    /** 返回进程退出码；超时返回 null。 */
+    private fun waitForExit(process: Process, timeoutMs: Long): Int? {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (true) {
             try {
-                process.exitValue()
-                return true
+                return process.exitValue()
             } catch (_: IllegalThreadStateException) {
                 // 仍在运行，继续等
             } catch (_: IllegalArgumentException) {
@@ -202,12 +210,12 @@ class ExecutorClient private constructor(private val context: Context) {
             } catch (_: Throwable) {
                 // 通信异常等：再试一次，由超时兜底
             }
-            if (System.currentTimeMillis() >= deadline) return false
+            if (System.currentTimeMillis() >= deadline) return null
             try {
                 Thread.sleep(20)
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
-                return false
+                return null
             }
         }
     }

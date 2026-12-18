@@ -18,6 +18,7 @@ import com.appguard.app.engine.PackageChange
 import com.appguard.app.util.AppGroup
 import com.appguard.app.util.AppInfoHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +41,7 @@ data class AppRow(
 
 data class UiState(
     val loading: Boolean = true,
+    val refreshing: Boolean = false,
     val query: String = "",
     val groupFilter: AppGroup = AppGroup.USER,
     val rows: List<AppRow> = emptyList(),
@@ -93,35 +95,53 @@ class MainViewModel(private val context: Context) : ViewModel() {
     }
 
     /** 首次/手动全量加载：扫描应用列表和加载图标全部放在 IO 协程，不阻塞主线程。 */
-    fun refresh() {
+    fun refresh() = loadAll(showInitialLoading = true)
+
+    /** 下拉刷新：保留当前列表内容，只在顶部显示刷新指示器。 */
+    fun pullRefresh() {
+        if (_ui.value.refreshing || _ui.value.loading) return
+        loadAll(showInitialLoading = false)
+    }
+
+    private fun loadAll(showInitialLoading: Boolean) {
         viewModelScope.launch {
-            _ui.value = _ui.value.copy(loading = true)
-            val rows = withContext(Dispatchers.IO) {
-                val managedMap = dao.all().associateBy { it.packageName }
-                val pm = context.packageManager
-                val launchable = AppInfoHelper.launchablePackages(context)
-                AppInfoHelper.listAll(context).map { e ->
-                    val m = managedMap[e.packageName]
-                    AppRow(
-                        packageName = e.packageName,
-                        label = e.label,
-                        group = e.group,
-                        actualEnabled = e.enabled,
-                        managed = m != null,
-                        timeoutMinutes = m?.timeoutMinutes,
-                        backgroundSinceMs = m?.lastBackgroundMs ?: 0L,
-                        launchable = e.packageName in launchable,
-                        icon = loadIcon(pm, e.packageName)
-                    )
-                }
+            _ui.value = if (showInitialLoading) {
+                _ui.value.copy(loading = true)
+            } else {
+                _ui.value.copy(refreshing = true)
             }
-            _ui.value = _ui.value.copy(
-                loading = false,
-                rows = rows,
-                shizukuReady = executor.isReady(),
-                globalTimeout = settings.globalTimeoutMinutes,
-                autoDisableNew = settings.autoDisableNewApps
-            )
+            try {
+                val rows = withContext(Dispatchers.IO) {
+                    val managedMap = dao.all().associateBy { it.packageName }
+                    val pm = context.packageManager
+                    val launchable = AppInfoHelper.launchablePackages(context)
+                    AppInfoHelper.listAll(context).map { e ->
+                        val m = managedMap[e.packageName]
+                        AppRow(
+                            packageName = e.packageName,
+                            label = e.label,
+                            group = e.group,
+                            actualEnabled = e.enabled,
+                            managed = m != null,
+                            timeoutMinutes = m?.timeoutMinutes,
+                            backgroundSinceMs = m?.lastBackgroundMs ?: 0L,
+                            launchable = e.packageName in launchable,
+                            icon = loadIcon(pm, e.packageName)
+                        )
+                    }
+                }
+                _ui.value = _ui.value.copy(
+                    loading = false,
+                    refreshing = false,
+                    rows = rows,
+                    shizukuReady = executor.isReady(),
+                    globalTimeout = settings.globalTimeoutMinutes,
+                    autoDisableNew = settings.autoDisableNewApps
+                )
+            } catch (t: Throwable) {
+                _ui.value = _ui.value.copy(loading = false, refreshing = false)
+                toast("刷新失败：${t.message ?: "未知错误"}")
+            }
         }
     }
 
@@ -166,6 +186,21 @@ class MainViewModel(private val context: Context) : ViewModel() {
         )
     }
 
+    /**
+     * 命令退出码成功后再读取真实启用状态，避免「命令失败/未生效但界面与 DB 已标成禁用」。
+     * 返回最终读到的真实状态；null 表示应用已不存在。
+     */
+    private suspend fun waitActualEnabled(pkg: String, expected: Boolean): Boolean? {
+        var actual: Boolean? = null
+        repeat(8) {
+            actual = withContext(Dispatchers.IO) { AppInfoHelper.entryFor(context, pkg)?.enabled }
+            if (actual == expected) return actual
+            if (actual == null) return null
+            delay(120L)
+        }
+        return actual
+    }
+
     /** 处理后台服务/广播发来的单个 app 变更事件，只同步这一行。 */
     private suspend fun syncPackage(change: PackageChange) {
         val pkg = change.packageName
@@ -193,7 +228,8 @@ class MainViewModel(private val context: Context) : ViewModel() {
             return
         }
 
-        val actualEnabled = change.actualEnabled ?: entry.enabled
+        // 始终以 PackageManager 真实状态为准，避免错误事件把 UI 改成与实际不符
+        val actualEnabled = entry.enabled
         if (exists) {
             updateRow(pkg) {
                 it.copy(
@@ -265,16 +301,21 @@ class MainViewModel(private val context: Context) : ViewModel() {
                     )
                 }
             } else {
-                // 从已选名单移除前先确保应用处于启用状态：若已禁用先启用，失败则不执行移出
+                // 从已选名单移除前先确保应用处于启用状态：若已禁用先启用，失败/未生效则不执行移出
                 val actualEnabled = withContext(Dispatchers.IO) {
                     AppInfoHelper.entryFor(context, pkg)?.enabled
                 }
                 if (actualEnabled == false) {
-                    updateRow(pkg) { it.copy(actualEnabled = false) }
                     if (!ensureShizuku()) return@launch
                     val result = executor.enableApp(pkg)
                     if (result.isFailure) {
                         toast("启用失败：${result.exceptionOrNull()?.message ?: "未知错误"}")
+                        return@launch
+                    }
+                    val verified = waitActualEnabled(pkg, true)
+                    if (verified != true) {
+                        updateRow(pkg) { it.copy(actualEnabled = verified ?: false) }
+                        toast("启用未生效：${row.label}")
                         return@launch
                     }
                 }
@@ -328,6 +369,12 @@ class MainViewModel(private val context: Context) : ViewModel() {
             if (!ensureShizuku()) return@launch
             val result = executor.enableApp(pkg)
             if (result.isSuccess) {
+                val verified = waitActualEnabled(pkg, true)
+                if (verified != true) {
+                    updateRow(pkg) { it.copy(actualEnabled = verified ?: false) }
+                    toast("启用未生效：${row.label}")
+                    return@launch
+                }
                 val m = withContext(Dispatchers.IO) { dao.get(pkg) }
                 if (m != null) {
                     withContext(Dispatchers.IO) {
@@ -375,6 +422,12 @@ class MainViewModel(private val context: Context) : ViewModel() {
                 val result = executor.enableApp(pkg)
                 if (result.isFailure) {
                     toast("启用失败：${result.exceptionOrNull()?.message ?: "未知错误"}")
+                    return@launch
+                }
+                val verified = waitActualEnabled(pkg, true)
+                if (verified != true) {
+                    updateRow(pkg) { it.copy(actualEnabled = verified ?: false) }
+                    toast("启用未生效：${row.label}")
                     return@launch
                 }
                 justEnabled = true
@@ -456,6 +509,12 @@ class MainViewModel(private val context: Context) : ViewModel() {
                     toast("启用失败：${result.exceptionOrNull()?.message ?: "未知错误"}")
                     return@launch
                 }
+                val verified = waitActualEnabled(pkg, true)
+                if (verified != true) {
+                    updateRow(pkg) { it.copy(actualEnabled = verified ?: false) }
+                    toast("启用未生效：${row.label}")
+                    return@launch
+                }
             }
             withContext(Dispatchers.IO) {
                 dao.delete(pkg)
@@ -500,6 +559,12 @@ class MainViewModel(private val context: Context) : ViewModel() {
             if (!ensureShizuku()) return@launch
             val result = if (enable) executor.enableApp(pkg) else executor.disableApp(pkg)
             if (result.isSuccess) {
+                val verified = waitActualEnabled(pkg, enable)
+                if (verified != enable) {
+                    updateRow(pkg) { it.copy(actualEnabled = verified ?: actualEnabled) }
+                    toast("${if (enable) "启用" else "停用"}未生效：${row.label}")
+                    return@launch
+                }
                 val m = withContext(Dispatchers.IO) { dao.get(pkg) }
                 if (m != null) {
                     withContext(Dispatchers.IO) {
@@ -545,6 +610,12 @@ class MainViewModel(private val context: Context) : ViewModel() {
             if (!ensureShizuku()) return@launch
             val result = executor.disableApp(pkg)
             if (result.isSuccess) {
+                val verified = waitActualEnabled(pkg, false)
+                if (verified != false) {
+                    updateRow(pkg) { it.copy(actualEnabled = verified ?: true) }
+                    toast("停用未生效：${row.label}")
+                    return@launch
+                }
                 withContext(Dispatchers.IO) {
                     dao.setEnabled(pkg, false)
                     dao.setBackgroundTime(pkg, 0L)

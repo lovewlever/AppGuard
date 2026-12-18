@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -234,33 +235,39 @@ fun ManageScreen(
                             val groupRows = rows.filter { it.group == group }
                             if (groupRows.isEmpty()) null else group to groupRows
                         }
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        state = if (isSelectedPage) selectedListState else allListState
+                    PullToRefreshBox(
+                        isRefreshing = state.refreshing,
+                        onRefresh = { vm.pullRefresh() },
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        grouped.forEach { (group, groupRows) ->
-                            item(key = "header_${group.name}") {
-                                GroupHeader(group = group, count = groupRows.size)
-                            }
-                            items(groupRows, key = { it.packageName }, contentType = { "app_package" }) { row ->
-                                val openAction = { vm.openApp(row) }
-                                AppRowItem(
-                                    row = row,
-                                    onToggleManaged = { vm.toggleManaged(row, it) },
-                                    // 已选名单页点击 = 启用(如已禁用)并打开应用；全部应用页保留原“仅启用”行为
-                                    onIconClick = if (isSelectedPage) openAction else ({ vm.onIconClick(row) }),
-                                    onLabelClick = if (isSelectedPage) openAction else null,
-                                    clickOpensApp = isSelectedPage,
-                                    showDisableButton = isSelectedPage,
-                                    onDisableClick = { vm.disableApp(row) },
-                                    onRemoveForever = { vm.removeFromManagedAndExclude(row) },
-                                    showManualToggle = !isSelectedPage,
-                                    onManualToggle = { enable -> vm.setEnabledManually(row, enable) },
-                                    onTimeout = { vm.setTimeout(row, it) },
-                                    nowMs = nowMs,
-                                    globalTimeoutMinutes = state.globalTimeout
-                                )
-                                HorizontalDivider()
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            state = if (isSelectedPage) selectedListState else allListState
+                        ) {
+                            grouped.forEach { (group, groupRows) ->
+                                item(key = "header_${group.name}") {
+                                    GroupHeader(group = group, count = groupRows.size)
+                                }
+                                items(groupRows, key = { it.packageName }, contentType = { "app_package" }) { row ->
+                                    val openAction = { vm.openApp(row) }
+                                    AppRowItem(
+                                        row = row,
+                                        onToggleManaged = { vm.toggleManaged(row, it) },
+                                        // 已选名单页点击 = 启用(如已禁用)并打开应用；全部应用页保留原“仅启用”行为
+                                        onIconClick = if (isSelectedPage) openAction else ({ vm.onIconClick(row) }),
+                                        onLabelClick = if (isSelectedPage) openAction else null,
+                                        clickOpensApp = isSelectedPage,
+                                        showDisableButton = isSelectedPage,
+                                        onDisableClick = { vm.disableApp(row) },
+                                        onRemoveForever = { vm.removeFromManagedAndExclude(row) },
+                                        showManualToggle = !isSelectedPage,
+                                        onManualToggle = { enable -> vm.setEnabledManually(row, enable) },
+                                        onTimeout = { vm.setTimeout(row, it) },
+                                        nowMs = nowMs,
+                                        globalTimeoutMinutes = state.globalTimeout
+                                    )
+                                    HorizontalDivider()
+                                }
                             }
                         }
                     }

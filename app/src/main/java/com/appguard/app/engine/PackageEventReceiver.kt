@@ -11,6 +11,7 @@ import com.appguard.app.util.AppInfoHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -42,7 +43,7 @@ class PackageEventReceiver : BroadcastReceiver() {
                 val executor = ExecutorClient.get(appContext)
                 if (executor.isReady() || executor.bind()) {
                     val result = executor.disableApp(pkg)
-                    if (result.isSuccess) {
+                    if (result.isSuccess && awaitDisabled(appContext, pkg)) {
                         val dao = AppGuardApp.database.managedAppDao()
                         dao.insert(
                             ManagedApp(
@@ -60,7 +61,7 @@ class PackageEventReceiver : BroadcastReceiver() {
                         AppEvents.notifyChanged(pkg, actualEnabled = false)
                         Log.i(TAG, "新装已停用: $pkg")
                     } else {
-                        Log.w(TAG, "新装停用失败: $pkg")
+                        Log.w(TAG, "新装停用失败或未生效: $pkg -> ${result.exceptionOrNull()?.message}")
                     }
                 }
             } catch (t: Throwable) {
@@ -69,6 +70,14 @@ class PackageEventReceiver : BroadcastReceiver() {
                 pending.finish()
             }
         }
+    }
+
+    private suspend fun awaitDisabled(context: Context, pkg: String): Boolean {
+        repeat(8) {
+            if (AppInfoHelper.entryFor(context, pkg)?.enabled == false) return true
+            delay(120L)
+        }
+        return AppInfoHelper.entryFor(context, pkg)?.enabled == false
     }
 
     companion object {

@@ -7,9 +7,11 @@ import android.util.Log
 import com.appguard.app.AppGuardApp
 import com.appguard.app.data.Settings
 import com.appguard.app.util.Notifications
+import com.appguard.app.util.AppInfoHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -33,6 +35,10 @@ class CancelDisableReceiver : BroadcastReceiver() {
                 if (executor.isReady() || executor.bind()) {
                     val result = executor.enableApp(pkg)
                     if (result.isSuccess) {
+                        if (!awaitEnabled(appContext, pkg)) {
+                            Log.w(TAG, "启用未生效: $pkg")
+                            return@launch
+                        }
                         val dao = AppGuardApp.database.managedAppDao()
                         dao.delete(pkg)
                         if (ignore) {
@@ -56,6 +62,14 @@ class CancelDisableReceiver : BroadcastReceiver() {
                 pending.finish()
             }
         }
+    }
+
+    private suspend fun awaitEnabled(context: Context, pkg: String): Boolean {
+        repeat(8) {
+            if (AppInfoHelper.entryFor(context, pkg)?.enabled == true) return true
+            delay(120L)
+        }
+        return AppInfoHelper.entryFor(context, pkg)?.enabled == true
     }
 
     companion object {

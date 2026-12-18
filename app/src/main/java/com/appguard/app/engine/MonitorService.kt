@@ -80,7 +80,9 @@ class MonitorService : Service() {
         checkNonUserLaunches(dao)
 
         // --- 读取当前状态 ---
-        val managed = dao.all().filter { it.enabledNow }
+        // 不直接按 DB 中的 enabledNow 过滤：历史上命令失败可能把状态写错，
+        // 这里以 PackageManager 真实状态为准，同时把不一致的 DB 记录纠正回来。
+        val managed = dao.all()
         if (managed.isEmpty()) return
 
         val fgResult = executor.foregroundPackage()
@@ -108,6 +110,18 @@ class MonitorService : Service() {
         val now = System.currentTimeMillis()
 
         for (app in managed) {
+            val actualEnabled = AppInfoHelper.entryFor(this, app.packageName)?.enabled
+            if (actualEnabled == null) {
+                // 应用已被卸载：移出名单，避免继续计时
+                dao.delete(app.packageName)
+                continue
+            }
+            if (actualEnabled != app.enabledNow) {
+                dao.setEnabled(app.packageName, actualEnabled)
+                AppEvents.notifyChanged(app.packageName, actualEnabled)
+            }
+            if (!actualEnabled) continue
+
             val isForeground = app.packageName == foreground
             val inRecentsNow = app.packageName in recents
 
@@ -291,15 +305,30 @@ class MonitorService : Service() {
 
     private suspend fun disable(app: ManagedApp, dao: com.appguard.app.data.ManagedAppDao) {
         val result = executor.disableApp(app.packageName)
-        if (result.isSuccess) {
-            dao.setEnabled(app.packageName, false)
-            dao.setBackgroundTime(app.packageName, 0L)
-            dao.setInRecents(app.packageName, false)
-            // 通知前台 UI 只刷新这一行（显示为已禁用 + 灰色图标）
-            AppEvents.notifyChanged(app.packageName, actualEnabled = false)
-        } else {
+        if (result.isFailure) {
             Log.w(TAG, "停用失败: ${app.packageName} -> ${result.exceptionOrNull()?.message}")
+            return
         }
+        // 命令退出码成功不代表系统状态已切换，必须读取真实状态确认后再更新名单/UI
+        if (!awaitEnabledState(app.packageName, false)) {
+            Log.w(TAG, "停用未生效: ${app.packageName}（实际仍为启用状态）")
+            return
+        }
+        dao.setEnabled(app.packageName, false)
+        dao.setBackgroundTime(app.packageName, 0L)
+        dao.setInRecents(app.packageName, false)
+        // 通知前台 UI 只刷新这一行（显示为已禁用 + 灰色图标）
+        AppEvents.notifyChanged(app.packageName, actualEnabled = false)
+    }
+
+    /** 轮询等待应用真实启用状态变为期望值（PackageManager 状态切换有短暂延迟）。 */
+    private suspend fun awaitEnabledState(pkg: String, expected: Boolean): Boolean {
+        repeat(8) {
+            val actual = AppInfoHelper.entryFor(this, pkg)?.enabled
+            if (actual == expected) return true
+            delay(120L)
+        }
+        return AppInfoHelper.entryFor(this, pkg)?.enabled == expected
     }
 
     private fun showShizukuLost() {
