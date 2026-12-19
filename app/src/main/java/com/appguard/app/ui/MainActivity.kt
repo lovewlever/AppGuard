@@ -616,19 +616,19 @@ fun SettingsSheet(
             }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("后台长时运行提醒（不自动加入名单）", Modifier.weight(1f))
+                Text("后台非法唤醒运行时长（不自动加入名单）", Modifier.weight(1f))
                 Switch(checked = backgroundAlertEnabled, onCheckedChange = onBackgroundAlertEnabled)
             }
             OutlinedTextField(
                 value = alertText,
                 onValueChange = { alertText = it.filter { c -> c.isDigit() } },
-                label = { Text("建议时长（分钟）") },
+                label = { Text("运行时长（分钟）") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             Button(onClick = {
                 alertText.toIntOrNull()?.coerceIn(1, 1440)?.let { onBackgroundAlertMinutes(it) }
-            }) { Text("保存建议时长") }
+            }) { Text("保存运行时长") }
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = onRequestShizuku,
@@ -759,8 +759,9 @@ private fun RunningAppRow(app: RunningApp, row: AppRow?, onAddManaged: () -> Uni
             val detail = if (app.detail.isNotEmpty()) " · ${app.detail}" else ""
             Text(
                 text = "${app.state.label}$detail\n" +
-                    "已运行 ${formatDuration(app.elapsedMs)}" +
-                    (if (app.backgroundMs > 0L) " · 后台 ${formatDuration(app.backgroundMs)}" else ""),
+                    "已运行 ${formatDuration(app.elapsedMs)}\n" +
+                    "后台 ${formatDuration(app.backgroundMs)}\n" +
+                    "非法唤醒后台 ${formatDuration(app.illegalBackgroundMs)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

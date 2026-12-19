@@ -20,7 +20,7 @@ class Settings(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_DISABLE_NEW, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_DISABLE_NEW, value).apply()
 
-    /** 后台长时运行提醒：未在名单里的 app 连续后台超过该时长（分钟）时发通知提醒，默认 20 */
+    /** 后台长时运行提醒：未在名单里的 app 连续后台超过该时长（分钟）时发通知提醒，默认 5 */
     var backgroundAlertMinutes: Int
         get() = prefs.getInt(KEY_BG_ALERT_MINUTES, DEFAULT_BG_ALERT_MINUTES)
         set(value) = prefs.edit()
@@ -66,7 +66,7 @@ class Settings(context: Context) {
         private const val KEY_BG_ALERT_MINUTES = "bg_alert_minutes"
         private const val KEY_BG_ALERT_ENABLED = "bg_alert_enabled"
         const val DEFAULT_TIMEOUT = 5
-        const val DEFAULT_BG_ALERT_MINUTES = 20
+        const val DEFAULT_BG_ALERT_MINUTES = 5
 
         @Volatile
         private var INSTANCE: Settings? = null

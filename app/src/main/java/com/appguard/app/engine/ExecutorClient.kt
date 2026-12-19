@@ -148,6 +148,14 @@ class ExecutorClient private constructor(private val context: Context) {
         ShellParsers.parsePsElapsed(out)
     }
 
+    /**
+     * 用 shell 身份给自己授予「使用记录」权限（appops），无需用户手动进设置页。
+     * 用于 UsageStatsManager 读取用户可见启动事件。
+     */
+    suspend fun grantUsageStats(pkg: String): Result<String> = runCatchingShell {
+        execShell("appops set $pkg GET_USAGE_STATS allow", timeoutMs = 5000L)
+    }
+
     private inline fun <T> runCatchingShell(block: () -> T): Result<T> {
         if (!isReady()) {
             log(Log.WARN, "调用失败: ready=$ready, ping=${pingBinderSafe()}, lastError=$lastError")
