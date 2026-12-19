@@ -85,7 +85,8 @@ object AppInfoHelper {
     /** 列出设备上全部 app（含系统 app、已停用 app）。需要 QUERY_ALL_PACKAGES。 */
     fun listAll(context: Context): List<AppEntry> {
         val pm = context.packageManager
-        val flags = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_UNINSTALLED_PACKAGES
+        // 不加 MATCH_UNINSTALLED_PACKAGES：避免已卸载/未安装到当前用户的系统包混入列表
+        val flags = PackageManager.MATCH_DISABLED_COMPONENTS
         val packages: List<PackageInfo> = try {
             @Suppress("DEPRECATION")
             pm.getInstalledPackages(flags)
@@ -132,7 +133,7 @@ object AppInfoHelper {
         }
     }
 
-    /** 设备上所有带桌面启动入口的包（含当前被停用的应用，启用后即可启动）。 */
+    /** 设备上所有带桌面启动入口的包（ACTION_MAIN + CATEGORY_LAUNCHER，含当前被停用的应用）。 */
     fun launchablePackages(context: Context): Set<String> {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -140,8 +141,13 @@ object AppInfoHelper {
             @Suppress("DEPRECATION")
             pm.queryIntentActivities(
                 intent,
-                PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_ALL
-            ).mapNotNull { it.activityInfo?.packageName }.toSet()
+                PackageManager.MATCH_DISABLED_COMPONENTS
+            ).mapNotNull { ri ->
+                val ai = ri.activityInfo?.applicationInfo ?: return@mapNotNull null
+                // 只认真正安装着的包：排除仅残留系统分区、对当前用户已卸载的包
+                if ((ai.flags and ApplicationInfo.FLAG_INSTALLED) == 0) return@mapNotNull null
+                ai.packageName
+            }.toSet()
         } catch (t: Throwable) {
             emptySet()
         }
@@ -157,9 +163,12 @@ object AppInfoHelper {
             @Suppress("DEPRECATION")
             val list = pm.queryIntentActivities(
                 intent,
-                PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_ALL
+                PackageManager.MATCH_DISABLED_COMPONENTS
             )
-            list.isNotEmpty() || pm.getLaunchIntentForPackage(packageName) != null
+            list.any { ri ->
+                val ai = ri.activityInfo?.applicationInfo
+                ai != null && (ai.flags and ApplicationInfo.FLAG_INSTALLED) != 0
+            }
         } catch (t: Throwable) {
             false
         }

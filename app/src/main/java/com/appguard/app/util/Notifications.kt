@@ -105,23 +105,26 @@ object Notifications {
             .build()
     }
 
-    /** 检测到非用户/服务方式启动，已自动加入名单；仅提供「取消并忽略」。 */
-    fun nonUserLaunchAdded(context: Context, pkg: String, label: String): android.app.Notification {
+    /** 后台长时间运行提醒：建议加入管理名单（只提醒，不自动添加）。 */
+    fun backgroundRunningAlert(
+        context: Context,
+        pkg: String,
+        label: String,
+        minutes: Long
+    ): android.app.Notification {
         ensureChannels(context)
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val pi = PendingIntent.getActivity(
-            context, 5, intent,
+            context, 6, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val ignorePi = cancelActionIntent(context, pkg, ignore = true, requestCode = pkg.hashCode() * 31 + 3)
         return NotificationCompat.Builder(context, CHANNEL_ALERT)
             .setSmallIcon(R.drawable.ic_stat_shield)
-            .setContentTitle(context.getString(R.string.notif_non_user_added, label))
-            .setContentText(context.getString(R.string.notif_non_user_added_text))
+            .setContentTitle(context.getString(R.string.notif_bg_running, label, minutes))
+            .setContentText(context.getString(R.string.notif_bg_running_text))
             .setContentIntent(pi)
-            .addAction(0, context.getString(R.string.action_cancel_ignore), ignorePi)
             .setAutoCancel(true)
             .build()
     }
@@ -139,5 +142,5 @@ object Notifications {
     const val ID_FOREGROUND = 1001
     const val ID_SHIZUKU_LOST = 1002
     const val ID_NEW_APP_BASE = 2000
-    const val ID_NON_USER_BASE = 3000
+    const val ID_BACKGROUND_BASE = 4000
 }

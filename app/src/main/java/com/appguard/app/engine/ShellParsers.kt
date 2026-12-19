@@ -1,28 +1,31 @@
 package com.appguard.app.engine
 
-/** EventLog 中的进程启动事件（am_proc_start）。 */
-data class ProcStartEvent(
-    val tsMs: Long,
+/** 进程运行状态分类：前台 / 后台 / 缓存 / 未知。 */
+enum class RunState(val label: String) {
+    FOREGROUND("前台"),
+    BACKGROUND("后台"),
+    CACHED("缓存"),
+    UNKNOWN("未知")
+}
+
+/** `dumpsys activity processes` 中的一条进程记录。 */
+data class ProcStateInfo(
+    val pid: Int,
     val processName: String,
-    /** activity / service / broadcast / contentprovider ... */
-    val type: String,
-    val component: String
-)
-
-/** EventLog 中的 Activity 创建事件（am_create_activity），用于获取调用方包名。 */
-data class ActivityCreateEvent(
-    val tsMs: Long,
     val packageName: String,
-    val callingPackage: String
+    val procState: Int,
+    val procStateLabel: String,
+    val adj: Int
 )
 
-data class EventLogBatch(
-    val maxTsMs: Long,
-    val procStarts: List<ProcStartEvent>,
-    val activityCreates: List<ActivityCreateEvent>
+/** `ps` 输出的进程已运行时长。 */
+data class ProcessUptime(
+    val pid: Int,
+    val processName: String,
+    val elapsedMs: Long
 )
 
-/** dumpsys / logcat 输出解析。 */
+/** dumpsys / ps 输出解析。 */
 object ShellParsers {
 
     /** 从 dumpsys activity activities 解析当前前台包名。 */
@@ -86,62 +89,129 @@ object ShellParsers {
     }
 
     /**
-     * 解析 `logcat -b events -d -v epoch` 输出。
+     * 解析 `dumpsys activity processes` 的进程记录。
      *
-     * 典型行：
-     *   1790000000.123  1234  5678 I am_proc_start: [0,1234,10234,com.foo,service,{com.foo/.Svc}]
-     *   1790000000.120  1234  5678 I am_create_activity: [0,com.foo,.Main,Intent{...},...,com.launcher,...]
+     * 典型片段（AOSP）：
+     *   ProcessRecord{4a2b1c 1234:com.foo/u0a123}
+     *     ...
+     *     curAdj=200
+     *     curProcState=19  CACHED_EMPTY
+     *     repProcState=19
+     *
+     * 解析不到 curProcState 的记录直接跳过（fail-open），避免把未知状态当成后台。
      */
-    fun parseEventLog(output: String): EventLogBatch {
-        var maxTs = 0L
-        val procStarts = ArrayList<ProcStartEvent>()
-        val activityCreates = ArrayList<ActivityCreateEvent>()
-        for (line in output.lines()) {
-            val ts = parseEpochMs(line) ?: continue
-            if (ts > maxTs) maxTs = ts
-            val isProcStart = line.contains("am_proc_start")
-            val isCreateActivity = line.contains("am_create_activity")
-            if (!isProcStart && !isCreateActivity) continue
-            val body = extractEventBody(line) ?: continue
-            val fields = body.split(',')
-            if (isProcStart) {
-                // [user, pid, uid, processName, type, component]
-                if (fields.size < 5) continue
-                val processName = fields[3].trim().removeSurrounding("\"")
-                val type = fields[4].trim().removeSurrounding("\"")
-                val component = fields.getOrNull(5)?.trim()?.removeSurrounding("\"") ?: ""
-                if (processName.isNotBlank()) {
-                    procStarts.add(ProcStartEvent(ts, processName, type, component))
-                }
-            } else {
-                // [user, package, activity, intent, flags, callingPackage, callingPid, callingUid, ...]
-                if (fields.size < 6) continue
-                val pkg = fields[1].trim().removeSurrounding("\"")
-                val calling = fields[5].trim().removeSurrounding("\"")
-                if (pkg.isNotBlank() && calling.isNotBlank() && calling != "null") {
-                    activityCreates.add(ActivityCreateEvent(ts, pkg, calling))
+    fun parseProcessStates(dump: String): List<ProcStateInfo> {
+        val result = ArrayList<ProcStateInfo>()
+        var pid = -1
+        var processName = ""
+        var procState = Int.MIN_VALUE
+        var procStateLabel = ""
+        var adj = Int.MIN_VALUE
+
+        fun flush() {
+            if (pid > 0 && processName.isNotEmpty() && procState != Int.MIN_VALUE) {
+                result.add(
+                    ProcStateInfo(
+                        pid = pid,
+                        processName = processName,
+                        packageName = processName.substringBefore(':'),
+                        procState = procState,
+                        procStateLabel = procStateLabel,
+                        adj = adj
+                    )
+                )
+            }
+            pid = -1
+            processName = ""
+            procState = Int.MIN_VALUE
+            procStateLabel = ""
+            adj = Int.MIN_VALUE
+        }
+
+        for (raw in dump.lines()) {
+            val line = raw.trim()
+            val header = PROC_RECORD_RE.find(line)
+            if (header != null) {
+                flush()
+                pid = header.groupValues[1].toIntOrNull() ?: -1
+                processName = header.groupValues[2]
+                continue
+            }
+            if (pid <= 0) continue
+            PROC_STATE_RE.find(line)?.let { m ->
+                val value = m.groupValues[2].toIntOrNull()
+                if (value != null && procState == Int.MIN_VALUE) {
+                    procState = value
+                    procStateLabel = m.groupValues[3]
                 }
             }
+            CUR_ADJ_RE.find(line)?.let { m ->
+                adj = m.groupValues[1].toIntOrNull() ?: adj
+            }
         }
-        return EventLogBatch(maxTs, procStarts, activityCreates)
+        flush()
+        return result
     }
 
-    private fun parseEpochMs(line: String): Long? {
-        val m = EPOCH_RE.find(line.trimStart()) ?: return null
-        val sec = m.groupValues[1].toLongOrNull() ?: return null
-        val frac = m.groupValues[2]
-        val millis = frac.take(3).padEnd(3, '0').toLongOrNull() ?: 0L
-        return sec * 1000L + millis
+    /**
+     * 解析 `ps -A -o PID,ETIME,NAME` 的输出，每行形如：
+     *   1234 03:12:45 com.foo
+     *   1234 12:34 com.foo:push
+     *   1234 1-02:03:04 com.foo
+     * 列顺序由命令参数决定；首列不是数字的行（表头等）直接跳过。
+     */
+    fun parsePsElapsed(output: String): List<ProcessUptime> {
+        val result = ArrayList<ProcessUptime>()
+        for (raw in output.lines()) {
+            val parts = raw.trim().split(WHITESPACE_RE)
+            if (parts.size < 3) continue
+            val pid = parts[0].toIntOrNull() ?: continue
+            val elapsedMs = parseElapsed(parts[1]) ?: continue
+            result.add(ProcessUptime(pid, parts.last(), elapsedMs))
+        }
+        return result
     }
 
-    private fun extractEventBody(line: String): String? {
-        val start = line.indexOf('[')
-        val end = line.lastIndexOf(']')
-        if (start < 0 || end <= start) return null
-        return line.substring(start + 1, end)
+    /** 把 ActivityManager 的 procState 数值归类成 前台 / 后台 / 缓存。 */
+    fun classifyProcState(procState: Int): RunState = when {
+        procState < 0 -> RunState.UNKNOWN
+        // PERSISTENT / PERSISTENT_UI / TOP / BOUND_TOP
+        procState <= 3 -> RunState.FOREGROUND
+        // FOREGROUND_SERVICE ... LAST_ACTIVITY：不在缓存但也没有可见界面
+        procState <= 15 -> RunState.BACKGROUND
+        // CACHED_ACTIVITY ... CACHED_EMPTY
+        procState <= 19 -> RunState.CACHED
+        else -> RunState.UNKNOWN
     }
 
-    private val EPOCH_RE = Regex("^(\\d{9,})\\.(\\d+)")
+    /** 解析 ps 的 etime：[[dd-]hh:]mm:ss，返回毫秒；格式不符返回 null。 */
+    private fun parseElapsed(text: String): Long? {
+        var t = text.trim()
+        var days = 0L
+        val dash = t.indexOf('-')
+        if (dash > 0) {
+            days = t.substring(0, dash).toLongOrNull() ?: return null
+            t = t.substring(dash + 1)
+        }
+        val segments = t.split(':')
+        if (segments.size !in 2..3) return null
+        val nums = ArrayList<Long>(segments.size)
+        for (s in segments) {
+            val v = s.toLongOrNull() ?: return null
+            nums.add(v)
+        }
+        val seconds = if (nums.size == 2) {
+            nums[0] * 60L + nums[1]
+        } else {
+            nums[0] * 3600L + nums[1] * 60L + nums[2]
+        }
+        return (days * 86_400L + seconds) * 1000L
+    }
+
+    private val PROC_RECORD_RE = Regex("ProcessRecord\\{\\S+\\s+(\\d+):([^\\s/}]+)")
+    private val PROC_STATE_RE = Regex("\\b(curProcState|repProcState|procState)=(-?\\d+)\\s*([A-Z_]+)?")
+    private val CUR_ADJ_RE = Regex("\\bcurAdj=(-?\\d+)")
+    private val WHITESPACE_RE = Regex("\\s+")
 
     private fun sanitize(pkg: String): String = pkg.trim().removeSuffix(".")
 }

@@ -48,10 +48,6 @@ class CancelDisableReceiver : BroadcastReceiver() {
                             appContext,
                             Notifications.ID_NEW_APP_BASE + pkg.hashCode()
                         )
-                        Notifications.cancel(
-                            appContext,
-                            Notifications.ID_NON_USER_BASE + pkg.hashCode()
-                        )
                         AppEvents.notifyChanged(pkg, actualEnabled = true)
                         Log.i(TAG, if (ignore) "取消并忽略: $pkg" else "取消并移出名单: $pkg")
                     }

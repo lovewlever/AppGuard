@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import com.appguard.app.engine.MonitorService
+import com.appguard.app.engine.RunningApp
 import com.appguard.app.ui.theme.AppGuardTheme
 import com.appguard.app.util.AppGroup
 import com.appguard.app.util.Notifications
@@ -135,10 +136,11 @@ fun ManageScreen(
 ) {
     val state by vm.ui.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
-    val pagerState = rememberPagerState(pageCount = { 2 })
+    val pagerState = rememberPagerState(pageCount = { 3 })
     val scope = rememberCoroutineScope()
     val allListState = rememberLazyListState()
     val selectedListState = rememberLazyListState()
+    val runningListState = rememberLazyListState()
 
     // 已选名单每秒刷新一次当前时间，用于实时显示后台禁用倒计时
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -150,6 +152,12 @@ fun ManageScreen(
                 delay(1000L)
             }
         }
+    }
+
+    // 切到「正在运行」页时立即读取一次进程状态
+    val onRunningPage = pagerState.currentPage == 2
+    LaunchedEffect(onRunningPage) {
+        if (onRunningPage) vm.refreshRunning()
     }
 
     LaunchedEffect(showSettingsOnStart) {
@@ -194,21 +202,28 @@ fun ManageScreen(
                     onClick = { scope.launch { pagerState.animateScrollToPage(1) } },
                     text = { Text("已选名单") }
                 )
+                Tab(
+                    selected = pagerState.currentPage == 2,
+                    onClick = { scope.launch { pagerState.animateScrollToPage(2) } },
+                    text = { Text("正在运行") }
+                )
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(AppGroup.USER, AppGroup.SYSTEM, AppGroup.FRAMEWORK).forEach { group ->
-                    FilterChip(
-                        selected = state.groupFilter == group,
-                        onClick = { vm.setGroupFilter(group) },
-                        label = { Text(group.label) }
-                    )
+            if (pagerState.currentPage != 2) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(AppGroup.USER, AppGroup.SYSTEM, AppGroup.FRAMEWORK).forEach { group ->
+                        FilterChip(
+                            selected = state.groupFilter == group,
+                            onClick = { vm.setGroupFilter(group) },
+                            label = { Text(group.label) }
+                        )
+                    }
                 }
             }
 
@@ -222,15 +237,31 @@ fun ManageScreen(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     key = { it }
                 ) { page ->
+                    if (page == 2) {
+                        RunningAppsPage(
+                            apps = state.running,
+                            refreshing = state.runningRefreshing,
+                            error = state.runningError,
+                            updatedAtMs = state.runningUpdatedAtMs,
+                            rows = state.rows,
+                            listState = runningListState,
+                            onRefresh = { vm.refreshRunning() },
+                            onAddManaged = { row -> vm.toggleManaged(row, true) }
+                        )
+                        return@HorizontalPager
+                    }
                     val isSelectedPage = page == 1
                     val rows = state.rows.filter { row ->
                         val passTab = !isSelectedPage || row.managed
+                        // 「全部应用」只展示有桌面 LAUNCHER 入口的已安装应用；「已选名单」仍显示全部已选
+                        val passLaunch = isSelectedPage || row.launchable
+                        val passHidden = isSelectedPage || row.packageName !in state.hiddenPackages
                         val passGroup = row.group == state.groupFilter
                         val q = state.query.trim()
                         val passQuery = q.isEmpty() ||
                             row.label.contains(q, ignoreCase = true) ||
                             row.packageName.contains(q, ignoreCase = true)
-                        passTab && passGroup && passQuery
+                        passTab && passLaunch && passHidden && passGroup && passQuery
                     }
                     val grouped = listOf(AppGroup.USER, AppGroup.SYSTEM, AppGroup.FRAMEWORK)
                         .mapNotNull { group ->
@@ -284,8 +315,12 @@ fun ManageScreen(
             autoDisableNew = state.autoDisableNew,
             shizukuReady = state.shizukuReady,
             logs = vm.connectionLogs(),
+            backgroundAlertMinutes = state.backgroundAlertMinutes,
+            backgroundAlertEnabled = state.backgroundAlertEnabled,
             onGlobalTimeout = { vm.setGlobalTimeout(it) },
             onAutoDisableNew = { vm.setAutoDisableNew(it) },
+            onBackgroundAlertMinutes = { vm.setBackgroundAlertMinutes(it) },
+            onBackgroundAlertEnabled = { vm.setBackgroundAlertEnabled(it) },
             onRequestShizuku = { vm.requestShizukuPermission() },
             onDismiss = { showSettings = false }
         )
@@ -549,12 +584,17 @@ fun SettingsSheet(
     autoDisableNew: Boolean,
     shizukuReady: Boolean,
     logs: List<String>,
+    backgroundAlertMinutes: Int,
+    backgroundAlertEnabled: Boolean,
     onGlobalTimeout: (Int) -> Unit,
     onAutoDisableNew: (Boolean) -> Unit,
+    onBackgroundAlertMinutes: (Int) -> Unit,
+    onBackgroundAlertEnabled: (Boolean) -> Unit,
     onRequestShizuku: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var timeoutText by remember { mutableStateOf(globalTimeout.toString()) }
+    var alertText by remember { mutableStateOf(backgroundAlertMinutes.toString()) }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(16.dp).fillMaxWidth()) {
             Text("设置", style = MaterialTheme.typography.titleLarge)
@@ -574,6 +614,21 @@ fun SettingsSheet(
                 Text("新装 app 自动选中并停用", Modifier.weight(1f))
                 Switch(checked = autoDisableNew, onCheckedChange = onAutoDisableNew)
             }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("后台长时运行提醒（不自动加入名单）", Modifier.weight(1f))
+                Switch(checked = backgroundAlertEnabled, onCheckedChange = onBackgroundAlertEnabled)
+            }
+            OutlinedTextField(
+                value = alertText,
+                onValueChange = { alertText = it.filter { c -> c.isDigit() } },
+                label = { Text("建议时长（分钟）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Button(onClick = {
+                alertText.toIntOrNull()?.coerceIn(1, 1440)?.let { onBackgroundAlertMinutes(it) }
+            }) { Text("保存建议时长") }
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = onRequestShizuku,
@@ -614,5 +669,124 @@ fun DiagnosticPanel(logs: List<String>) {
                 }
             }
         }
+    }
+}
+
+/** 「正在运行」页：展示每个应用的状态（前台 / 后台 / 缓存）、已运行时长与连续后台时长。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RunningAppsPage(
+    apps: List<RunningApp>,
+    refreshing: Boolean,
+    error: String?,
+    updatedAtMs: Long,
+    rows: List<AppRow>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    onRefresh: () -> Unit,
+    onAddManaged: (AppRow) -> Unit
+) {
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = onRefresh,
+        modifier = Modifier.fillMaxSize()
+    ) {
+        LazyColumn(modifier = Modifier.fillMaxSize(), state = listState) {
+            item(key = "running_header") {
+                Text(
+                    text = if (updatedAtMs > 0L) {
+                        "共 ${apps.size} 个应用 · 下拉可刷新"
+                    } else {
+                        "下拉刷新读取正在运行的应用"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+            if (error != null) {
+                item(key = "running_error") {
+                    Text(
+                        text = "读取失败：$error",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            if (apps.isEmpty() && error == null) {
+                item(key = "running_empty") {
+                    Text(
+                        text = "暂无数据",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp)
+                    )
+                }
+            }
+            items(apps, key = { it.packageName }, contentType = { "running_app" }) { app ->
+                val row = rows.firstOrNull { it.packageName == app.packageName }
+                RunningAppRow(
+                    app = app,
+                    row = row,
+                    onAddManaged = { if (row != null) onAddManaged(row) }
+                )
+                HorizontalDivider()
+            }
+        }
+    }
+}
+
+@Composable
+private fun RunningAppRow(app: RunningApp, row: AppRow?, onAddManaged: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (row != null) {
+            AppIcon(row = row, size = 40.dp)
+        } else {
+            Spacer(Modifier.size(40.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                app.label,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            val detail = if (app.detail.isNotEmpty()) " · ${app.detail}" else ""
+            Text(
+                text = "${app.state.label}$detail\n" +
+                    "已运行 ${formatDuration(app.elapsedMs)}" +
+                    (if (app.backgroundMs > 0L) " · 后台 ${formatDuration(app.backgroundMs)}" else ""),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (app.managed) {
+            Text(
+                text = "已选",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        } else if (row != null) {
+            TextButton(onClick = onAddManaged) { Text("加入名单") }
+        }
+    }
+}
+
+/** 把毫秒格式化成「X小时YY分 / Y分ZZ秒 / Z秒」；-1 表示该设备拿不到时长。 */
+private fun formatDuration(ms: Long): String {
+    if (ms < 0L) return "未知"
+    val totalSec = ms / 1000L
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return when {
+        h > 0L -> String.format(Locale.US, "%d小时%02d分", h, m)
+        m > 0L -> String.format(Locale.US, "%d分%02d秒", m, s)
+        else -> String.format(Locale.US, "%d秒", s)
     }
 }

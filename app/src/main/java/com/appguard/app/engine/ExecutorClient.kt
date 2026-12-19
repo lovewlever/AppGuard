@@ -129,10 +129,23 @@ class ExecutorClient private constructor(private val context: Context) {
         ShellParsers.parseRecents(dumps)
     }
 
-    /** 读取最近的系统事件日志，用于识别应用被非用户/服务方式拉起。 */
-    suspend fun launchEvents(): Result<EventLogBatch> = runCatchingShell {
-        val out = execShell("logcat -b events -d -v epoch -t 400", timeoutMs = 8000L)
-        ShellParsers.parseEventLog(out)
+    /** 读取所有进程及其状态（curProcState / curAdj），用于区分前台 / 后台 / 缓存。 */
+    suspend fun processStates(): Result<List<ProcStateInfo>> = runCatchingShell {
+        ShellParsers.parseProcessStates(execShell("dumpsys activity processes", timeoutMs = 12000L))
+    }
+
+    /**
+     * 读取进程已运行时长。不同 ROM 的 ps 支持的列名不同，
+     * 先试 ETIME，失败再试 ELAPSED；都失败时由调用方按「时长未知」处理。
+     */
+    suspend fun processUptimes(): Result<List<ProcessUptime>> = runCatchingShell {
+        val out = try {
+            execShell("ps -A -o PID,ETIME,NAME", timeoutMs = 8000L)
+        } catch (t: Throwable) {
+            log(Log.WARN, "ps ETIME 不可用，尝试 ELAPSED: ${t.message}")
+            execShell("ps -A -o PID,ELAPSED,NAME", timeoutMs = 8000L)
+        }
+        ShellParsers.parsePsElapsed(out)
     }
 
     private inline fun <T> runCatchingShell(block: () -> T): Result<T> {

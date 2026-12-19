@@ -1,5 +1,10 @@
 package com.appguard.app.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings as AndroidSettings
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,23 +16,36 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -35,33 +53,90 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-/** 首页：顶部 TabRow + 左右滑动切换「已接管应用 / 所有应用」网格，右上角设置进入完整管理页。 */
+/** 长按应用菜单与设置菜单共用的圆角与阴影。 */
+private val MenuShape = RoundedCornerShape(18.dp)
+private val MenuShadowElevation = 12.dp
+
+/** 首页：顶部搜索框 + TabRow 左右滑动切换「已接管应用 / 所有应用」网格；右下角设置弹出二级菜单。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(vm: MainViewModel, onOpenManage: () -> Unit) {
+fun HomeScreen(vm: MainViewModel, onOpenManage: () -> Unit, onOpenHidden: () -> Unit) {
     val state by vm.ui.collectAsState()
-    // 首页两个网格都只展示有桌面启动入口的应用：已接管列表同样过滤掉无启动入口的组件
-    val managedRows = state.rows.filter { it.managed && it.launchable }
-    val allRows = state.rows.filter { it.launchable }
+    // 首页搜索框：本地状态，只影响首页两个网格，不污染管理页的全局查询
+    val searchState = rememberTextFieldState()
+    val query = searchState.text.toString()
+    val q = query.trim()
+    // 搜索名称或包名；两个网格仍只展示有桌面启动入口的应用（launchable 已包含被停用的 launcher app）
+    val matches: (AppRow) -> Boolean = { row ->
+        q.isEmpty() ||
+            row.label.contains(q, ignoreCase = true) ||
+            row.packageName.contains(q, ignoreCase = true)
+    }
+    val managedRows = state.rows.filter { it.managed && it.launchable && matches(it) }
+    // 「所有应用」不显示已隐藏的 app；已接管网格仍保留，管理页「已选名单」同样保留
+    val allRows = state.rows.filter {
+        it.launchable && it.packageName !in state.hiddenPackages && matches(it)
+    }
     val pagerState = rememberPagerState(pageCount = { 2 })
     val scope = rememberCoroutineScope()
+    var fabMenuExpanded by remember { mutableStateOf(false) }
 
     Scaffold(
         floatingActionButton = {
-            FloatingActionButton(onClick = onOpenManage) {
-                Icon(Icons.Filled.Settings, contentDescription = "设置")
+            Box {
+                FloatingActionButton(onClick = { fabMenuExpanded = true }) {
+                    Icon(Icons.Filled.Settings, contentDescription = "设置菜单")
+                }
+                DropdownMenu(
+                    expanded = fabMenuExpanded,
+                    onDismissRequest = { fabMenuExpanded = false },
+                    shape = MenuShape,
+                    shadowElevation = MenuShadowElevation
+                ) {
+                    val hiddenCount = state.rows.count { it.packageName in state.hiddenPackages }
+                    DropdownMenuItem(
+                        text = { Text(if (hiddenCount > 0) "隐藏的app（$hiddenCount）" else "隐藏的app") },
+                        onClick = {
+                            fabMenuExpanded = false
+                            onOpenHidden()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("app接管设置") },
+                        onClick = {
+                            fabMenuExpanded = false
+                            onOpenManage()
+                        }
+                    )
+                }
             }
         }
     ) { padding ->
         Column(modifier = Modifier.padding(padding).fillMaxSize()) {
+            OutlinedTextField(
+                state = searchState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .height(44.dp),
+                shape = CircleShape,
+                contentPadding = PaddingValues(0.dp),
+                lineLimits = TextFieldLineLimits.SingleLine,
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "搜索") },
+                placeholder = { Text("搜索应用") }
+            )
             TabRow(
                 selectedTabIndex = pagerState.currentPage,
                 modifier = Modifier.fillMaxWidth()
@@ -91,8 +166,22 @@ fun HomeScreen(vm: MainViewModel, onOpenManage: () -> Unit) {
                         }
                     }
 
-                    page == 0 && managedRows.isEmpty() -> {
+                    page == 0 && managedRows.isEmpty() && q.isEmpty() -> {
                         EmptyHome(onOpenManage = onOpenManage)
+                    }
+
+                    q.isNotEmpty() &&
+                        (if (page == 0) managedRows else allRows).isEmpty() -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "没有找到匹配的应用",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
 
                     else -> {
@@ -107,7 +196,13 @@ fun HomeScreen(vm: MainViewModel, onOpenManage: () -> Unit) {
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(rows, key = { it.packageName }) { row ->
-                                HomeAppCard(row = row, onClick = { vm.openApp(row) })
+                                val hidden = row.packageName in state.hiddenPackages
+                                HomeAppCard(
+                                    row = row,
+                                    hidden = hidden,
+                                    onClick = { vm.openApp(row) },
+                                    onHideToggle = { vm.setHidden(row, !hidden) }
+                                )
                             }
                         }
                     }
@@ -127,7 +222,7 @@ private fun EmptyHome(modifier: Modifier = Modifier, onOpenManage: () -> Unit) {
         Text("还没有已接管的应用", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(8.dp))
         Text(
-            "点右上角设置进入应用列表，打开开关即可接管应用",
+            "点右下角设置进入应用列表，打开开关即可接管应用",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -137,29 +232,91 @@ private fun EmptyHome(modifier: Modifier = Modifier, onOpenManage: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HomeAppCard(row: AppRow, onClick: () -> Unit) {
+private fun HomeAppCard(
+    row: AppRow,
+    hidden: Boolean,
+    onClick: () -> Unit,
+    onHideToggle: () -> Unit
+) {
+    val context = LocalContext.current
     val enabled = row.actualEnabled
-    Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+    var menuExpanded by remember { mutableStateOf(false) }
+    Box {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = { menuExpanded = true }
+                ),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
         ) {
-            AppIcon(row = row, size = 52.dp, clickOpensApp = true)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = row.label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                AppIcon(row = row, size = 52.dp, clickOpensApp = true)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = row.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (enabled) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        // 长按图标弹出的应用菜单：顶部应用名 + 右上角圆形叹号（应用信息），下方隐藏按钮
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            modifier = Modifier.widthIn(min = 160.dp, max = 240.dp),
+            shape = MenuShape,
+            shadowElevation = MenuShadowElevation
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = row.label,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = {
+                        menuExpanded = false
+                        val intent = Intent(
+                            AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${row.packageName}")
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { context.startActivity(intent) }
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = ExclamationCircle,
+                        contentDescription = "应用信息"
+                    )
+                }
+            }
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text(if (hidden) "取消隐藏" else "隐藏") },
+                onClick = {
+                    menuExpanded = false
+                    onHideToggle()
+                }
             )
         }
     }
