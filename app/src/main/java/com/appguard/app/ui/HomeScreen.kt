@@ -99,7 +99,7 @@ fun HomeScreen(vm: MainViewModel, onOpenManage: () -> Unit) {
                         val rows = if (page == 0) managedRows else allRows
                         val gridState = rememberLazyGridState()
                         LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 90.dp),
+                            columns = GridCells.Adaptive(minSize = 70.dp),
                             state = gridState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),

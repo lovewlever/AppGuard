@@ -418,7 +418,7 @@ fun AppRowItem(
             Spacer(Modifier.height(2.dp))
             Text(
                 "${row.packageName}\n${row.group.label}" +
-                    (if (row.managed) "\n${row.timeoutMinutes?.let { "$it 分钟" } ?: "全局"}" else ""),
+                    (if (row.managed) "\n${row.timeoutMinutes?.let { "$it 分钟" } ?: "全局"}" else "\n"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
