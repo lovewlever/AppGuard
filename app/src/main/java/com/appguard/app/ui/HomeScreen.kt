@@ -6,6 +6,7 @@ import android.provider.Settings as AndroidSettings
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -26,9 +28,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
@@ -59,35 +58,33 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 
 /** 长按应用菜单与设置菜单共用的圆角与阴影。 */
 private val MenuShape = RoundedCornerShape(18.dp)
-private val MenuShadowElevation = 12.dp
+private val MenuShadowElevation = 4.dp
 
-/** 首页：顶部搜索框 + TabRow 左右滑动切换「已接管应用 / 所有应用」网格；右下角设置弹出二级菜单。 */
+/** 首页：顶部搜索入口（点击打开独立搜索页）+ TabRow 左右滑动切换「已接管应用 / 所有应用」网格；右下角设置弹出二级菜单。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(vm: MainViewModel, onOpenManage: () -> Unit, onOpenHidden: () -> Unit) {
+fun HomeScreen(
+    vm: MainViewModel,
+    onOpenManage: () -> Unit,
+    onOpenHidden: () -> Unit,
+    onOpenSearch: () -> Unit
+) {
     val state by vm.ui.collectAsState()
-    // 首页搜索框：本地状态，只影响首页两个网格，不污染管理页的全局查询
-    val searchState = rememberTextFieldState()
-    val query = searchState.text.toString()
-    val q = query.trim()
-    // 搜索名称或包名；两个网格仍只展示有桌面启动入口的应用（launchable 已包含被停用的 launcher app）
-    val matches: (AppRow) -> Boolean = { row ->
-        q.isEmpty() ||
-            row.label.contains(q, ignoreCase = true) ||
-            row.packageName.contains(q, ignoreCase = true)
-    }
-    val managedRows = state.rows.filter { it.managed && it.launchable && matches(it) }
+    // 两个网格仍只展示有桌面启动入口的应用（launchable 已包含被停用的 launcher app）
+    val managedRows = state.rows.filter { it.managed && it.launchable }
     // 「所有应用」不显示已隐藏的 app；已接管网格仍保留，管理页「已选名单」同样保留
     val allRows = state.rows.filter {
-        it.launchable && it.packageName !in state.hiddenPackages && matches(it)
+        it.launchable && it.packageName !in state.hiddenPackages
     }
     val pagerState = rememberPagerState(pageCount = { 2 })
     val scope = rememberCoroutineScope()
@@ -103,7 +100,7 @@ fun HomeScreen(vm: MainViewModel, onOpenManage: () -> Unit, onOpenHidden: () -> 
                     expanded = fabMenuExpanded,
                     onDismissRequest = { fabMenuExpanded = false },
                     shape = MenuShape,
-                    shadowElevation = MenuShadowElevation
+                    shadowElevation = MenuShadowElevation,
                 ) {
                     val hiddenCount = state.rows.count { it.packageName in state.hiddenPackages }
                     DropdownMenuItem(
@@ -125,18 +122,27 @@ fun HomeScreen(vm: MainViewModel, onOpenManage: () -> Unit, onOpenHidden: () -> 
         }
     ) { padding ->
         Column(modifier = Modifier.padding(padding).fillMaxSize()) {
-            OutlinedTextField(
-                state = searchState,
+            // 搜索入口：点击打开独立搜索页（不在这里输入，避免键盘遮挡首页网格）
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .height(44.dp),
-                shape = CircleShape,
-                contentPadding = PaddingValues(0.dp),
-                lineLimits = TextFieldLineLimits.SingleLine,
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "搜索") },
-                placeholder = { Text("搜索应用") }
-            )
+                    .height(44.dp)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                    .clickable(onClick = onOpenSearch)
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Search, contentDescription = "搜索")
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "搜索应用",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             TabRow(
                 selectedTabIndex = pagerState.currentPage,
                 modifier = Modifier.fillMaxWidth()
@@ -166,22 +172,8 @@ fun HomeScreen(vm: MainViewModel, onOpenManage: () -> Unit, onOpenHidden: () -> 
                         }
                     }
 
-                    page == 0 && managedRows.isEmpty() && q.isEmpty() -> {
+                    page == 0 && managedRows.isEmpty() -> {
                         EmptyHome(onOpenManage = onOpenManage)
-                    }
-
-                    q.isNotEmpty() &&
-                        (if (page == 0) managedRows else allRows).isEmpty() -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                "没有找到匹配的应用",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                     }
 
                     else -> {
@@ -192,8 +184,8 @@ fun HomeScreen(vm: MainViewModel, onOpenManage: () -> Unit, onOpenHidden: () -> 
                             state = gridState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.68.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.68.dp)
                         ) {
                             items(rows, key = { it.packageName }) { row ->
                                 val hidden = row.packageName in state.hiddenPackages
@@ -252,7 +244,7 @@ private fun HomeAppCard(
                     onLongClick = { menuExpanded = true }
                 ),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 14.dp),

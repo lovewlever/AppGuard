@@ -44,6 +44,9 @@ data object ManageKey : NavKey
 @Serializable
 data object HiddenKey : NavKey
 
+@Serializable
+data object SearchKey : NavKey
+
 @Composable
 fun AppGuardRoot(
     openShizukuGuide: Boolean,
@@ -85,7 +88,16 @@ fun AppGuardRoot(
                         },
                         onOpenHidden = {
                             if (backStack.lastOrNull() != HiddenKey) backStack.add(HiddenKey)
+                        },
+                        onOpenSearch = {
+                            if (backStack.lastOrNull() != SearchKey) backStack.add(SearchKey)
                         }
+                    )
+                }
+                entry<SearchKey> {
+                    SearchScreen(
+                        vm = vm,
+                        onBack = { if (backStack.size > 1) backStack.removeLastOrNull() }
                     )
                 }
                 entry<HiddenKey> {
