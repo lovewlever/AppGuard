@@ -58,9 +58,9 @@ fun SearchScreen(vm: MainViewModel, onBack: () -> Unit) {
         runCatching { focusRequester.requestFocus() }
     }
 
-    // 搜索全部有桌面入口的应用；不排除隐藏/已禁用/未选应用
+    // 仅搜索页使用严格入口集合过滤无启动界面的 app；不排除隐藏/已禁用/未选应用
     val results = state.rows
-        .filter { it.launchable }
+        .filter { it.launchable && it.packageName in state.usableLaunchablePackages }
         .filter {
             q.isEmpty() ||
                 it.label.contains(q, ignoreCase = true) ||

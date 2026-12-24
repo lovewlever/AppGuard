@@ -1,10 +1,12 @@
 package com.appguard.app.util
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 
 /** 应用分组：列表按这三类展示与筛选。 */
 enum class AppGroup(val label: String) {
@@ -133,6 +135,30 @@ object AppInfoHelper {
         }
     }
 
+    /**
+     * 判断一条 LAUNCHER Activity 是否是真正可用的桌面入口。
+     * 注意：`MATCH_DISABLED_COMPONENTS` 会把 manifest 中 android:enabled="false"、被单独禁用或
+     * 未导出的 Activity 也查出来，这类入口实际无法从桌面打开，必须排除。
+     * 而包整体被停用（如 AppGuard 的 pm disable-user）只影响 applicationInfo.enabled，
+     * 不影响 Activity 自身的 activityInfo.enabled（manifest 值），因此已停用 app 仍会保留。
+     */
+    private fun isUsableLauncherEntry(pm: PackageManager, ri: ResolveInfo): Boolean {
+        val activityInfo = ri.activityInfo ?: return false
+        val ai = activityInfo.applicationInfo ?: return false
+        // 只认真正安装着的包：排除仅残留系统分区、对当前用户已卸载的包
+        if ((ai.flags and ApplicationInfo.FLAG_INSTALLED) == 0) return false
+        // Activity 自身在 manifest 中被禁用，或未导出导致外部无法启动
+        if (!activityInfo.enabled || !activityInfo.exported) return false
+        // 排除被单独做组件级禁用的 Activity；包级 disable-user 不改单个组件的 setting，这里返回 DEFAULT
+        val compSetting = try {
+            pm.getComponentEnabledSetting(ComponentName(ai.packageName, activityInfo.name))
+        } catch (t: Throwable) {
+            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+        }
+        return compSetting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED &&
+            compSetting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+    }
+
     /** 设备上所有带桌面启动入口的包（ACTION_MAIN + CATEGORY_LAUNCHER，含当前被停用的应用）。 */
     fun launchablePackages(context: Context): Set<String> {
         val pm = context.packageManager
@@ -169,6 +195,39 @@ object AppInfoHelper {
                 val ai = ri.activityInfo?.applicationInfo
                 ai != null && (ai.flags and ApplicationInfo.FLAG_INSTALLED) != 0
             }
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    /** 仅首页和搜索页使用：过滤掉无可用启动界面 Activity 的包集合（其他页面仍用上面的宽松集合）。 */
+    fun usableLauncherPackages(context: Context): Set<String> {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return try {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(
+                intent,
+                PackageManager.MATCH_DISABLED_COMPONENTS
+            ).mapNotNull { ri ->
+                if (!isUsableLauncherEntry(pm, ri)) return@mapNotNull null
+                ri.activityInfo.applicationInfo.packageName
+            }.toSet()
+        } catch (t: Throwable) {
+            emptySet()
+        }
+    }
+
+    /** 单个包是否有可用桌面入口（仅首页/搜索页的增量同步使用）。 */
+    fun isUsableLaunchable(context: Context, packageName: String): Boolean {
+        val pm = context.packageManager
+        return try {
+            val intent = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setPackage(packageName)
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(intent, PackageManager.MATCH_DISABLED_COMPONENTS)
+                .any { ri -> isUsableLauncherEntry(pm, ri) }
         } catch (t: Throwable) {
             false
         }

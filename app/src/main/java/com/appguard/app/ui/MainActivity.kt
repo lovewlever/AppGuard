@@ -200,7 +200,7 @@ fun ManageScreen(
                 Tab(
                     selected = pagerState.currentPage == 1,
                     onClick = { scope.launch { pagerState.animateScrollToPage(1) } },
-                    text = { Text("已选名单") }
+                    text = { Text("接管名单") }
                 )
                 Tab(
                     selected = pagerState.currentPage == 2,
@@ -517,7 +517,7 @@ fun AppRowItem(
             }
         } else {
             if (row.managed) {
-                TextButton(onClick = { showTimeoutDialog = true }) { Text("超时") }
+                TextButton(onClick = { showTimeoutDialog = true }) { Text("超时设置") }
             }
             if (showManualToggle) {
                 // 全部应用页：不加入名单也可手动启用/停用

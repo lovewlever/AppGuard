@@ -51,6 +51,8 @@ data class UiState(
     val globalTimeout: Int = Settings.DEFAULT_TIMEOUT,
     val autoDisableNew: Boolean = true,
     val hiddenPackages: Set<String> = emptySet(),
+    /** 仅首页网格和搜索页使用：排除无可用启动界面 Activity 的包；其他页面仍看 row.launchable */
+    val usableLaunchablePackages: Set<String> = emptySet(),
     val backgroundAlertMinutes: Int = Settings.DEFAULT_BG_ALERT_MINUTES,
     val backgroundAlertEnabled: Boolean = true,
     // 「正在运行」列表（后台长时运行检测的快照）
@@ -121,11 +123,12 @@ class MainViewModel(private val context: Context) : ViewModel() {
                 _ui.value.copy(refreshing = true)
             }
             try {
-                val rows = withContext(Dispatchers.IO) {
+                val (rows, usableLaunchable) = withContext(Dispatchers.IO) {
                     val managedMap = dao.all().associateBy { it.packageName }
                     val pm = context.packageManager
                     val launchable = AppInfoHelper.launchablePackages(context)
-                    AppInfoHelper.listAll(context).map { e ->
+                    val usableSet = AppInfoHelper.usableLauncherPackages(context)
+                    val list = AppInfoHelper.listAll(context).map { e ->
                         val m = managedMap[e.packageName]
                         AppRow(
                             packageName = e.packageName,
@@ -139,11 +142,13 @@ class MainViewModel(private val context: Context) : ViewModel() {
                             icon = loadIcon(pm, e.packageName)
                         )
                     }
+                    list to usableSet
                 }
                 _ui.value = _ui.value.copy(
                     loading = false,
                     refreshing = false,
                     rows = rows,
+                    usableLaunchablePackages = usableLaunchable,
                     shizukuReady = executor.isReady(),
                     globalTimeout = settings.globalTimeoutMinutes,
                     autoDisableNew = settings.autoDisableNewApps,
@@ -258,8 +263,14 @@ class MainViewModel(private val context: Context) : ViewModel() {
             val icon = withContext(Dispatchers.IO) {
                 loadIcon(context.packageManager, pkg)
             }
-            val launchable = withContext(Dispatchers.IO) {
-                AppInfoHelper.isLaunchable(context, pkg)
+            val (launchable, usable) = withContext(Dispatchers.IO) {
+                AppInfoHelper.isLaunchable(context, pkg) to
+                    AppInfoHelper.isUsableLaunchable(context, pkg)
+            }
+            val nextUsableSet = if (usable) {
+                _ui.value.usableLaunchablePackages + pkg
+            } else {
+                _ui.value.usableLaunchablePackages - pkg
             }
             if (_ui.value.rows.none { it.packageName == pkg }) {
                 val newRow = AppRow(
@@ -274,7 +285,9 @@ class MainViewModel(private val context: Context) : ViewModel() {
                 )
                 val rows = (_ui.value.rows + newRow)
                     .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
-                _ui.value = _ui.value.copy(rows = rows)
+                _ui.value = _ui.value.copy(rows = rows, usableLaunchablePackages = nextUsableSet)
+            } else {
+                _ui.value = _ui.value.copy(usableLaunchablePackages = nextUsableSet)
             }
         }
     }

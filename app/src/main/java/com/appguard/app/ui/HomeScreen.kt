@@ -86,11 +86,14 @@ fun HomeScreen(
     onOpenSearch: () -> Unit
 ) {
     val state by vm.ui.collectAsState()
-    // 两个网格仍只展示有桌面启动入口的应用（launchable 已包含被停用的 launcher app）
-    val managedRows = state.rows.filter { it.managed && it.launchable }
+    // 仅首页两个网格使用严格过滤后的入口集合（排除无可用启动界面的 app）；其他页面仍用 row.launchable
+    val managedRows = state.rows.filter {
+        it.managed && it.launchable && it.packageName in state.usableLaunchablePackages
+    }
     // 「所有应用」不显示已隐藏的 app；已接管网格仍保留，管理页「已选名单」同样保留
     val allRows = state.rows.filter {
-        it.launchable && it.packageName !in state.hiddenPackages
+        it.launchable && it.packageName in state.usableLaunchablePackages &&
+            it.packageName !in state.hiddenPackages
     }
     val pagerState = rememberPagerState(pageCount = { 2 })
     val scope = rememberCoroutineScope()
@@ -175,7 +178,7 @@ fun HomeScreen(
                     .height(45.dp)
                     .shadow(6.dp, shape = CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainer, CircleShape)
-                    .border(1.dp, MaterialTheme.colorScheme.secondary, CircleShape)
+                    // .border(1.dp, MaterialTheme.colorScheme.secondary, CircleShape)
                     .clickable(onClick = onOpenSearch)
                     .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.CenterStart
