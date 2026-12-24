@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings as AndroidSettings
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,6 +42,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,6 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -71,7 +76,7 @@ import kotlinx.coroutines.launch
 private val MenuShape = RoundedCornerShape(18.dp)
 private val MenuShadowElevation = 4.dp
 
-/** 首页：顶部搜索入口（点击打开独立搜索页）+ TabRow 左右滑动切换「已接管应用 / 所有应用」网格；右下角设置弹出二级菜单。 */
+/** 首页：底部悬浮搜索入口（与设置按钮并排，点击打开独立搜索页）+ TabRow 左右滑动切换「已接管应用 / 所有应用」网格。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
@@ -91,10 +96,106 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     var fabMenuExpanded by remember { mutableStateOf(false) }
 
-    Scaffold(
-        floatingActionButton = {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold { padding -> padding
+            Column(modifier = Modifier.padding(top = padding.calculateTopPadding()).fillMaxSize()) {
+                TabRow(
+                    selectedTabIndex = pagerState.currentPage,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Tab(
+                        selected = pagerState.currentPage == 0,
+                        onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
+                        text = { Text("已接管应用") }
+                    )
+                    Tab(
+                        selected = pagerState.currentPage == 1,
+                        onClick = { scope.launch { pagerState.animateScrollToPage(1) } },
+                        text = { Text("所有应用") }
+                    )
+                }
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) { page ->
+                    when {
+                        state.loading -> {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator()
+                            }
+                        }
+
+                        page == 0 && managedRows.isEmpty() -> {
+                            EmptyHome(onOpenManage = onOpenManage)
+                        }
+
+                        else -> {
+                            val rows = if (page == 0) managedRows else allRows
+                            val gridState = rememberLazyGridState()
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 70.dp),
+                                state = gridState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
+                                horizontalArrangement = Arrangement.spacedBy(7.68.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.68.dp)
+                            ) {
+                                items(rows, key = { it.packageName }) { row ->
+                                    val hidden = row.packageName in state.hiddenPackages
+                                    HomeAppCard(
+                                        row = row,
+                                        hidden = hidden,
+                                        onClick = { vm.openApp(row) },
+                                        onHideToggle = { vm.setHidden(row, !hidden) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 底部悬浮一行：搜索框（weight 1f）与设置按钮并排，左右边距一致（各 16.dp）
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 搜索入口：点击打开独立搜索页（不在这里输入，避免键盘遮挡首页网格）
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(45.dp)
+                    .shadow(6.dp, shape = CircleShape)
+                    .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape)
+                    .border(1.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                    .clickable(onClick = onOpenSearch)
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Search, contentDescription = "搜索")
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "搜索应用",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
             Box {
-                FloatingActionButton(onClick = { fabMenuExpanded = true }) {
+                FloatingActionButton(
+                    onClick = { fabMenuExpanded = true },
+                    modifier = Modifier.scale(0.9f)
+                ) {
                     Icon(Icons.Filled.Settings, contentDescription = "设置菜单")
                 }
                 DropdownMenu(
@@ -118,87 +219,6 @@ fun HomeScreen(
                             onOpenManage()
                         }
                     )
-                }
-            }
-        }
-    ) { padding ->
-        Column(modifier = Modifier.padding(padding).fillMaxSize()) {
-            // 搜索入口：点击打开独立搜索页（不在这里输入，避免键盘遮挡首页网格）
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .height(44.dp)
-                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                    .clickable(onClick = onOpenSearch)
-                    .padding(horizontal = 16.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Search, contentDescription = "搜索")
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "搜索应用",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            TabRow(
-                selectedTabIndex = pagerState.currentPage,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Tab(
-                    selected = pagerState.currentPage == 0,
-                    onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
-                    text = { Text("已接管应用") }
-                )
-                Tab(
-                    selected = pagerState.currentPage == 1,
-                    onClick = { scope.launch { pagerState.animateScrollToPage(1) } },
-                    text = { Text("所有应用") }
-                )
-            }
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.weight(1f).fillMaxWidth()
-            ) { page ->
-                when {
-                    state.loading -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator()
-                        }
-                    }
-
-                    page == 0 && managedRows.isEmpty() -> {
-                        EmptyHome(onOpenManage = onOpenManage)
-                    }
-
-                    else -> {
-                        val rows = if (page == 0) managedRows else allRows
-                        val gridState = rememberLazyGridState()
-                        LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 70.dp),
-                            state = gridState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(7.68.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.68.dp)
-                        ) {
-                            items(rows, key = { it.packageName }) { row ->
-                                val hidden = row.packageName in state.hiddenPackages
-                                HomeAppCard(
-                                    row = row,
-                                    hidden = hidden,
-                                    onClick = { vm.openApp(row) },
-                                    onHideToggle = { vm.setHidden(row, !hidden) }
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }
