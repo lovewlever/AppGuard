@@ -174,8 +174,8 @@ fun HomeScreen(
                     .weight(1f)
                     .height(45.dp)
                     .shadow(6.dp, shape = CircleShape)
-                    .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape)
-                    .border(1.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainer, CircleShape)
+                    .border(1.dp, MaterialTheme.colorScheme.secondary, CircleShape)
                     .clickable(onClick = onOpenSearch)
                     .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.CenterStart
