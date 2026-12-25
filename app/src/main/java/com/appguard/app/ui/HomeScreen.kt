@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -65,6 +66,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +79,40 @@ import kotlinx.coroutines.launch
 /** 长按应用菜单与设置菜单共用的圆角与阴影。 */
 private val MenuShape = RoundedCornerShape(18.dp)
 private val MenuShadowElevation = 4.dp
+
+/** 禁用角标用的「圆圈斜杠」图标（Material Block，material-icons-core 未内置，故本地定义）。 */
+private val DisabledBadgeIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "DisabledBadgeIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            // 外圆
+            moveTo(12f, 2f)
+            curveTo(6.48f, 2f, 2f, 6.48f, 2f, 12f)
+            reflectiveCurveTo(6.48f, 22f, 12f, 22f)
+            reflectiveCurveTo(22f, 17.52f, 22f, 12f)
+            reflectiveCurveTo(17.52f, 2f, 12f, 2f)
+            close()
+            // 内圆挖空（反向绕向）
+            moveTo(12f, 4.2f)
+            curveTo(16.3078f, 4.2f, 19.8f, 7.6922f, 19.8f, 12f)
+            curveTo(19.8f, 16.3078f, 16.3078f, 19.8f, 12f, 19.8f)
+            curveTo(7.6922f, 19.8f, 4.2f, 16.3078f, 4.2f, 12f)
+            curveTo(4.2f, 7.6922f, 7.6922f, 4.2f, 12f, 4.2f)
+            close()
+            // 斜杠
+            moveTo(8.323f, 6.909f)
+            lineTo(6.909f, 8.323f)
+            lineTo(15.677f, 17.091f)
+            lineTo(17.091f, 15.677f)
+            close()
+        }
+    }.build()
+}
 
 /** 首页：底部悬浮搜索入口（与设置按钮并排，点击打开独立搜索页）+ TabRow 左右滑动切换「已接管应用 / 所有应用」网格。 */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -276,7 +314,27 @@ private fun HomeAppCard(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                AppIcon(row = row, size = 52.dp, clickOpensApp = true)
+                Box {
+                    // 传一份 actualEnabled = true 的拷贝：仅首页使用亮色原图标，其他页面仍走共享 AppIcon 的灰化逻辑
+                    AppIcon(row = row.copy(actualEnabled = true), size = 52.dp, clickOpensApp = true)
+                    if (!enabled) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 4.dp, y = (-4).dp)
+                                .size(20.dp)
+                                .background(MaterialTheme.colorScheme.surface, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = DisabledBadgeIcon,
+                                contentDescription = "已停用",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = row.label,
