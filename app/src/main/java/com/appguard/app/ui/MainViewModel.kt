@@ -27,7 +27,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import rikka.shizuku.Shizuku
 
 data class AppRow(
     val packageName: String,
@@ -99,11 +98,8 @@ class MainViewModel(private val context: Context) : ViewModel() {
         executor.addConnectionListener { connected ->
             _ui.value = _ui.value.copy(shizukuReady = connected)
         }
-        // 启动时若 Shizuku binder 已就绪（用户先进 Shizuku 授权的场景），主动连一次
-        try {
-            if (Shizuku.pingBinder()) viewModelScope.launch { connectShizuku() }
-        } catch (_: Throwable) {
-        }
+        // 启动时尝试连接守护进程（若已通过 adb 启动）
+        viewModelScope.launch { connectDaemon() }
     }
 
     /** 首次/手动全量加载：扫描应用列表和加载图标全部放在 IO 协程，不阻塞主线程。 */
@@ -332,7 +328,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
                     AppInfoHelper.entryFor(context, pkg)?.enabled
                 }
                 if (actualEnabled == false) {
-                    if (!ensureShizuku()) return@launch
+                    if (!ensureDaemon()) return@launch
                     val result = executor.enableApp(pkg)
                     if (result.isFailure) {
                         toast("启用失败：${result.exceptionOrNull()?.message ?: "未知错误"}")
@@ -389,10 +385,10 @@ class MainViewModel(private val context: Context) : ViewModel() {
                 return@launch
             }
 
-            // 先修正行状态；即使随后 Shizuku 不可用，列表也不会继续显示错误的“已启用”
+            // 先修正行状态；即使随后守护进程不可用，列表也不会继续显示错误的“已启用”
             updateRow(pkg) { it.copy(actualEnabled = false) }
 
-            if (!ensureShizuku()) return@launch
+            if (!ensureDaemon()) return@launch
             val result = executor.enableApp(pkg)
             if (result.isSuccess) {
                 val verified = waitActualEnabled(pkg, true)
@@ -440,9 +436,9 @@ class MainViewModel(private val context: Context) : ViewModel() {
         }
 
         if (!actualEnabled) {
-            // 先修正行状态；即使随后 Shizuku 不可用，列表也不会继续显示错误的“已启用”
+            // 先修正行状态；即使随后守护进程不可用，列表也不会继续显示错误的“已启用”
             updateRow(pkg) { it.copy(actualEnabled = false) }
-            if (!ensureShizuku()) return null
+            if (!ensureDaemon()) return null
             val result = executor.enableApp(pkg)
             if (result.isFailure) {
                 toast("启用失败：${result.exceptionOrNull()?.message ?: "未知错误"}")
@@ -536,7 +532,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
             }
             if (!actualEnabled) {
                 updateRow(pkg) { it.copy(actualEnabled = false) }
-                if (!ensureShizuku()) return@launch
+                if (!ensureDaemon()) return@launch
                 val result = executor.enableApp(pkg)
                 if (result.isFailure) {
                     toast("启用失败：${result.exceptionOrNull()?.message ?: "未知错误"}")
@@ -589,7 +585,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
                 toast("该系统应用不可手动停用")
                 return@launch
             }
-            if (!ensureShizuku()) return@launch
+            if (!ensureDaemon()) return@launch
             val result = if (enable) executor.enableApp(pkg) else executor.disableApp(pkg)
             if (result.isSuccess) {
                 val verified = waitActualEnabled(pkg, enable)
@@ -622,7 +618,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
         }
     }
 
-    /** 「已选名单」里手动立即禁用：调用 Shizuku 停用该应用并同步当前行状态。 */
+    /** 「已选名单」里手动立即禁用：调用守护进程停用该应用并同步当前行状态。 */
     fun disableApp(row: AppRow) {
         val pkg = row.packageName
         viewModelScope.launch {
@@ -640,7 +636,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
                 return@launch
             }
 
-            if (!ensureShizuku()) return@launch
+            if (!ensureDaemon()) return@launch
             val result = executor.disableApp(pkg)
             if (result.isSuccess) {
                 val verified = waitActualEnabled(pkg, false)
@@ -723,47 +719,26 @@ class MainViewModel(private val context: Context) : ViewModel() {
         _ui.value = _ui.value.copy(autoDisableNew = settings.autoDisableNewApps)
     }
 
-    fun requestShizukuPermission() {
-        if (!Shizuku.pingBinder()) {
-            toast("未检测到 Shizuku，请先安装并启动 Shizuku")
-            return
-        }
-        if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-            viewModelScope.launch { connectShizuku() }
-        } else {
-            Shizuku.requestPermission(1001)
-        }
+    /** 尝试连接守护进程。返回是否成功。 */
+    fun connectNow() {
+        viewModelScope.launch { connectDaemon() }
     }
 
-    fun onShizukuResult(granted: Boolean) {
-        if (granted) {
-            viewModelScope.launch { connectShizuku() }
-        } else {
-            toast("Shizuku 授权被拒绝")
-        }
-    }
+    /** 生成给用户执行的 adb 启动命令，并复制守护进程二进制到位。 */
+    fun daemonLauncherCommand(): String = executor.launcherCommand()
 
-    /** Shizuku 服务进程连上后立即尝试绑定，无需用户再点一次。 */
-    fun onBinderReceived() {
-        viewModelScope.launch {
-            if (!executor.isReady()) connectShizuku()
-        }
-    }
+    /** 确保守护进程二进制已复制到可执行位置。 */
+    fun ensureDaemonBinary(): Boolean = executor.ensureDaemonBinary()
 
-    /** Shizuku 服务断开，状态条变红。 */
-    fun onBinderDead() {
-        _ui.value = _ui.value.copy(shizukuReady = false)
-    }
-
-    private suspend fun connectShizuku(): Boolean {
+    private suspend fun connectDaemon(): Boolean {
         val ok = executor.bind()
         if (ok) {
             _ui.value = _ui.value.copy(shizukuReady = true)
-            toast("Shizuku 已连接")
+            toast("守护进程已连接")
             com.appguard.app.engine.MonitorService.start(context)
         } else {
             // 显示具体失败原因，而不是笼统的"连接失败"
-            toast("Shizuku 连接失败：${executor.lastError.ifBlank { "未知原因" }}")
+            toast("守护进程连接失败：${executor.lastError.ifBlank { "未知原因" }}")
         }
         return ok
     }
@@ -771,9 +746,9 @@ class MainViewModel(private val context: Context) : ViewModel() {
     /** 供设置页诊断面板读取的近期连接日志。 */
     fun connectionLogs(): List<String> = executor.recentLogs()
 
-    private suspend fun ensureShizuku(): Boolean {
+    private suspend fun ensureDaemon(): Boolean {
         if (executor.isReady()) return true
-        return connectShizuku()
+        return connectDaemon()
     }
 
     private fun toast(msg: String) {

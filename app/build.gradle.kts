@@ -11,6 +11,10 @@ layout.buildDirectory.set(rootProject.layout.projectDirectory.dir("build-app"))
 
 android {
     namespace = "com.appguard.app"
+    // 固定 NDK 版本：r26 起 libc 的 CRT 默认开启 ARMv8.5 的 BTI（生成 bti 指令），
+    // 会在 Cortex-A55 等低端 SoC 上触发 SIGILL。r25 是最后一个 libc 不含 BTI 的版本，
+    // 且足够新、静态链接在 Android 14 上兼容。必须用 r25，不能升级到 r26+。
+    ndkVersion = "25.1.8937393"
     compileSdk {
         version = release(37) {
             minorApiLevel = 2
@@ -23,6 +27,9 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "1.0.0"
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     buildTypes {
@@ -39,13 +46,20 @@ android {
     buildFeatures {
         compose = true
     }
+
+    // 原生 shell 守护进程 appguardd（C + CMake）。
+    // CMake 里用 add_executable 生成带 PT_INTERP 的动态 PIE 可执行文件，并将
+    // RUNTIME_OUTPUT_NAME 设为 libappguardd.so，让 AGP 自动打进 APK 的 lib/<abi>/ 目录。
+    // 运行时由 adb shell 复制到 /data/local/tmp/appguardd 并 chmod +x 执行。
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
 }
 
 dependencies {
-    // Shizuku - 通过 adb 授权的高权限执行 pm/dumpsys
-    implementation(libs.shizuku.api)
-    implementation(libs.shizuku.provider)
-
     // Compose
     val composeBom = platform(libs.androidx.compose.bom)
     implementation(composeBom)
@@ -79,4 +93,7 @@ dependencies {
     // Coil
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+
+    // Unit Tests
+    testImplementation(libs.junit)
 }

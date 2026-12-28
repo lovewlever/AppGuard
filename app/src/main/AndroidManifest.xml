@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 连接本机回环 127.0.0.1:39345 的 appguardd 守护进程（显式声明，避免依赖三方库 manifest 合并） -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="false"
@@ -34,16 +36,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Shizuku 初始化 provider -->
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="${applicationId}.shizuku"
-            android:multiprocess="false"
-            android:enabled="true"
-            android:exported="true"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
-
-        <!-- 常驻前台服务：轮询检测划走 / 后台超时 / Shizuku 状态 -->
+        <!-- 常驻前台服务：轮询检测划走 / 后台超时 / 守护进程状态 -->
         <service
             android:name=".engine.MonitorService"
             android:exported="false"

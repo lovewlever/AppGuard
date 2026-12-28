@@ -71,7 +71,7 @@ object RunningAppWatcher {
     suspend fun scan(context: Context, notify: Boolean): List<RunningApp> {
         val executor = ExecutorClient.get(context)
         if (!executor.isReady()) {
-            lastError = "Shizuku 未连接"
+            lastError = "守护进程未连接"
             return snapshot
         }
 

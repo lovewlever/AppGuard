@@ -1,41 +1,51 @@
 package com.appguard.app.engine
 
 import android.content.Context
-import android.content.pm.PackageManager
 import android.util.Log
-import rikka.shizuku.Shizuku
-import java.lang.reflect.Method
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque
+import java.util.Base64
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * 主进程侧封装：通过 Shizuku 服务端的 newProcess 能力执行 shell 命令。
+ * 主进程侧封装：通过回环 TCP（127.0.0.1:39345）连接原生守护进程 appguardd，
+ * 由守护进程以 shell (uid 2000) 身份执行 pm / dumpsys / ps / appops 等命令。
  *
- * 为什么不用 Shizuku 的 UserService：
- * 部分厂商 ROM（MediaTek 机型）在 LoadedApk.makeApplicationInner 里调用了
- * Application.getProcessName().equals(mPackageName)，而 Shizuku 的 UserService
- * 辅助进程里该方法返回 null，导致 shell 进程启动即 NPE 退出（Shizuku 官方 issue #1198/#2648）。
- * newProcess 直接在服务端 Runtime.exec，不需要加载本 APK 的类，可绕开该问题。
+ * 协议与鉴权：
+ * - 首次运行生成 256-bit 随机 hex token，持久化到 SharedPreferences 并写入
+ *   /data/local/tmp/appguardd.token；启动脚本通过 `--token-file` 传给 appguardd。
+ * - 每次请求携带 `AUTH <token> CMD <base64(cmd)>\n`，防止本机其他应用冒充调用。
  *
- * 连接诊断：所有关键步骤都写入 [recentLogs] 并同步输出到 logcat（tag: AppGuard-Shizuku），
- * 可在 App 设置页「查看连接诊断」直接看到，无需连电脑。
+ * 断连检测：
+ * - 区分「传输层失败」（守护进程退出/超时/鉴权失败）与「命令非零退出码」。
+ *   传输层失败时自动将 [ready] 置为 false 并通知监听器，使前台服务弹出断连提醒。
  */
 class ExecutorClient private constructor(private val context: Context) {
+
+    private val bindMutex = Mutex()
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val listeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
 
     @Volatile
     private var ready: Boolean = false
 
-    /** 最近一次失败原因（供 UI 显示具体问题，而不是笼统的"连接失败"）。 */
+    /** 最近一次失败原因（供 UI 显示具体问题）。 */
     @Volatile
     var lastError: String = ""
         private set
 
-    private val listeners = mutableListOf<(Boolean) -> Unit>()
-
     fun addConnectionListener(l: (Boolean) -> Unit) {
-        listeners.add(l)
+        listeners.addIfAbsent(l)
     }
 
     fun removeConnectionListener(l: (Boolean) -> Unit) {
@@ -43,76 +53,66 @@ class ExecutorClient private constructor(private val context: Context) {
     }
 
     /** 是否已取得可用的 shell 执行能力。 */
-    fun isReady(): Boolean = ready && pingBinderSafe()
+    fun isReady(): Boolean = ready
 
     /**
-     * 校验 Shizuku 连接与权限，并试执行一次命令确认执行通道可用。
-     * 并发安全：多个调用方同时进入也只会真正探测一次（失败方快速返回）。
+     * 获取或生成守护进程鉴权 token（64 位十六进制 = 256 bit）。
      */
-    suspend fun bind(): Boolean {
-        if (isReady()) {
+    fun getOrCreateToken(): String {
+        val existing = prefs.getString(KEY_TOKEN, null)
+        if (!existing.isNullOrBlank() && existing.length >= 32) return existing
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        val hex = bytes.joinToString("") { "%02x".format(it) }
+        prefs.edit().putString(KEY_TOKEN, hex).apply()
+        return hex
+    }
+
+    /**
+     * 连接守护进程并试执行一次探测命令确认通道与鉴权可用。
+     * 并发安全：通过 [bindMutex] 串行化，多个调用方同时进入也只会真正探测一次。
+     */
+    suspend fun bind(): Boolean = bindMutex.withLock {
+        if (ready) {
             log(Log.INFO, "bind: 已连接，跳过")
-            return true
+            return@withLock true
         }
 
-        // 权限检查（binder 未就绪时 checkSelfPermission 可能抛异常）
-        val permission = try {
-            Shizuku.checkSelfPermission()
-        } catch (t: Throwable) {
-            log(Log.WARN, "checkSelfPermission 异常: ${t.javaClass.simpleName}: ${t.message}")
-            PackageManager.PERMISSION_DENIED
-        }
-        if (permission != PackageManager.PERMISSION_GRANTED) {
-            lastError = "Shizuku 权限未授予（checkSelfPermission=$permission）"
-            log(Log.WARN, "bind 失败: $lastError")
-            notifyListeners(false)
-            return false
+        // 尽力把二进制与启动脚本复制到 /data/local/tmp（失败不直接放弃，可能已通过 adb 部署）
+        val prepared = ensureDaemonBinary()
+        if (!prepared) {
+            log(Log.WARN, "bind: 未能写入 $DAEMON_DIR（可能受 SELinux 限制），仍尝试直接连接已运行实例")
         }
 
-        if (!pingBinderSafe()) {
-            lastError = "Shizuku binder 未就绪（pingBinder=false，服务可能未启动）"
-            log(Log.WARN, "bind 失败: $lastError")
-            notifyListeners(false)
-            return false
-        }
-
-        val version = try {
-            Shizuku.getVersion()
-        } catch (t: Throwable) {
-            -1
-        }
-        log(Log.INFO, "bind: Shizuku 可用, version=$version, uid=${try { Shizuku.getUid() } catch (t: Throwable) { -1 }}")
-
-        // 探测命令:通过 newProcess 执行一条最简单的命令
         try {
             val out = execShell("id", timeoutMs = 5000L)
-            log(Log.INFO, "bind: 探测命令成功 -> ${out.trim().replace("\n", " ")}")
+            log(Log.INFO, "bind: 探测成功 -> ${out.trim().replace("\n", " ")}")
         } catch (t: Throwable) {
             val msg = "${t.javaClass.simpleName}: ${t.message}"
-            lastError = "命令执行通道不可用: $msg"
+            lastError = "守护进程未连接: $msg（请先执行 adb 启动命令）"
             log(Log.ERROR, "bind 失败: $lastError", t)
-            notifyListeners(false)
-            return false
+            markDisconnected(lastError)
+            return@withLock false
         }
 
         ready = true
         lastError = ""
-        log(Log.INFO, "bind 成功: shell 执行通道已就绪（newProcess）")
+        log(Log.INFO, "bind 成功: appguardd 已就绪")
         notifyListeners(true)
-        return true
+        true
     }
 
     fun unbind() {
-        ready = false
-        notifyListeners(false)
+        markDisconnected("")
     }
 
     suspend fun disableApp(pkg: String): Result<String> = runCatchingShell {
-        // disable-user：保留数据，把组件禁用，桌面图标消失；可随时 pm enable 恢复
+        requireValidPackageName(pkg)
         execShell("pm disable-user --user 0 $pkg")
     }
 
     suspend fun enableApp(pkg: String): Result<String> = runCatchingShell {
+        requireValidPackageName(pkg)
         execShell("pm enable --user 0 $pkg")
     }
 
@@ -135,121 +135,218 @@ class ExecutorClient private constructor(private val context: Context) {
     }
 
     /**
-     * 读取进程已运行时长。不同 ROM 的 ps 支持的列名不同，
-     * 先试 ETIME，失败再试 ELAPSED；都失败时由调用方按「时长未知」处理。
+     * 读取进程已运行时长。先试 ETIME，失败再试 ELAPSED。
      */
     suspend fun processUptimes(): Result<List<ProcessUptime>> = runCatchingShell {
         val out = try {
             execShell("ps -A -o PID,ETIME,NAME", timeoutMs = 8000L)
-        } catch (t: Throwable) {
+        } catch (t: CommandFailedException) {
             log(Log.WARN, "ps ETIME 不可用，尝试 ELAPSED: ${t.message}")
             execShell("ps -A -o PID,ELAPSED,NAME", timeoutMs = 8000L)
         }
         ShellParsers.parsePsElapsed(out)
     }
 
-    /**
-     * 用 shell 身份给自己授予「使用记录」权限（appops），无需用户手动进设置页。
-     * 用于 UsageStatsManager 读取用户可见启动事件。
-     */
+    /** 用 shell 身份给自己授予「使用记录」权限（appops）。 */
     suspend fun grantUsageStats(pkg: String): Result<String> = runCatchingShell {
+        requireValidPackageName(pkg)
         execShell("appops set $pkg GET_USAGE_STATS allow", timeoutMs = 5000L)
     }
 
+    /**
+     * 生成给用户执行的 adb 启动命令。
+     * 现代 Android 默认 extractNativeLibs=false（libappguardd.so 留在 base.apk 内不解压），
+     * 因此优先尝试从 nativeLibraryDir 复制，不存在时用 unzip -p 从 base.apk 提取。
+     * 同时在启动前清理旧进程，避免端口 39345 被旧实例占用。
+     */
+    fun launcherCommand(): String {
+        val token = getOrCreateToken()
+        val nativeLib = "${context.applicationInfo.nativeLibraryDir}/libappguardd.so"
+        val apkPath = context.applicationInfo.sourceDir
+        val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull {
+            it == "arm64-v8a" || it == "armeabi-v7a"
+        } ?: "arm64-v8a"
+        val entry = "lib/$abi/libappguardd.so"
+        return "adb shell \"pkill -x appguardd 2>/dev/null || true; " +
+            "(cp '$nativeLib' $DAEMON_BIN 2>/dev/null || unzip -p '$apkPath' '$entry' > $DAEMON_BIN) " +
+            "&& chmod 755 $DAEMON_BIN " +
+            "&& printf '%s\\n' '$token' > $DAEMON_TOKEN " +
+            "&& chmod 600 $DAEMON_TOKEN " +
+            "&& $DAEMON_BIN --token-file $DAEMON_TOKEN\""
+    }
+
+    /** 尝试将二进制、token 文件和启动脚本准备到 /data/local/tmp。 */
+    fun ensureDaemonBinary(): Boolean = try {
+        val dir = File(DAEMON_DIR)
+        if (!dir.exists()) dir.mkdirs()
+        val target = File(DAEMON_BIN)
+
+        val libDir = File(context.applicationInfo.nativeLibraryDir)
+        val src = File(libDir, "libappguardd.so")
+        if (src.exists() && (!target.exists() || src.length() != target.length())) {
+            src.copyTo(target, overwrite = true)
+            target.setExecutable(true, false)
+        }
+        if (!target.exists()) {
+            Log.w(TAG, "未找到 native 可执行文件 $src（nativeLibraryDir=$libDir）")
+            return false
+        }
+
+        val token = getOrCreateToken()
+        val tokenFile = File(DAEMON_TOKEN)
+        tokenFile.writeText("$token\n")
+        tokenFile.setReadable(true, false)
+
+        val script = File(DAEMON_DIR, "appguardd.sh")
+        val scriptBody = buildString {
+            appendLine("#!/system/bin/sh")
+            appendLine("# AppGuard 守护进程启动脚本")
+            appendLine("B=$DAEMON_BIN")
+            appendLine("T=$DAEMON_TOKEN")
+            appendLine("if [ ! -x \"\$B\" ]; then")
+            appendLine("  echo \"appguardd 二进制不存在，请使用 App 内显示的完整 adb 启动命令\" >&2")
+            appendLine("  exit 1")
+            appendLine("fi")
+            appendLine("if [ ! -r \"\$T\" ]; then")
+            appendLine("  echo \"appguardd token 文件不存在，请先打开一次 AppGuard\" >&2")
+            appendLine("  exit 1")
+            appendLine("fi")
+            appendLine("exec \"\$B\" --token-file \"\$T\"")
+        }
+        script.writeText(scriptBody)
+        script.setExecutable(true, false)
+        true
+    } catch (t: Throwable) {
+        Log.e(TAG, "准备守护进程文件失败", t)
+        false
+    }
+
+    private fun requireValidPackageName(pkg: String) {
+        if (!PKG_NAME_REGEX.matches(pkg)) {
+            throw IllegalArgumentException("非法包名: $pkg")
+        }
+    }
+
     private inline fun <T> runCatchingShell(block: () -> T): Result<T> {
-        if (!isReady()) {
-            log(Log.WARN, "调用失败: ready=$ready, ping=${pingBinderSafe()}, lastError=$lastError")
-            return Result.failure(IllegalStateException(lastError.ifBlank { "Shizuku 不可用" }))
+        if (!ready) {
+            log(Log.WARN, "调用失败: ready=$ready, lastError=$lastError")
+            return Result.failure(IllegalStateException(lastError.ifBlank { "守护进程不可用" }))
         }
         return try {
             Result.success(block())
+        } catch (t: TransportException) {
+            log(Log.WARN, "守护进程通信中断: ${t.message}")
+            markDisconnected("守护进程连接已断开: ${t.message}")
+            Result.failure(t)
         } catch (t: Throwable) {
             log(Log.WARN, "调用异常: ${t.javaClass.simpleName}: ${t.message}")
             Result.failure(t)
         }
     }
 
-    /** 通过反射调用 Shizuku 的 private newProcess(cmd, env, dir)。 */
-    private fun execShell(command: String, timeoutMs: Long = 8000L): String {
-        val method = newProcessMethod
-            ?: throw IllegalStateException("当前 Shizuku API 不提供 newProcess")
-        val cmd = arrayOf("sh", "-c", "$command 2>&1")
-        val process = try {
-            method.invoke(null, cmd, null, null) as Process
-        } catch (t: java.lang.reflect.InvocationTargetException) {
-            val cause = t.cause ?: t
-            throw IllegalStateException("newProcess 调用失败: ${cause.javaClass.simpleName}: ${cause.message}", cause)
+    private fun markDisconnected(reason: String) {
+        val wasReady = ready
+        ready = false
+        lastError = reason
+        if (wasReady) {
+            notifyListeners(false)
         }
-
-        // 输出放到独立线程读，避免命令卡住时 readText 永久阻塞
-        val output = StringBuilder()
-        val reader = Thread {
-            try {
-                process.inputStream.bufferedReader().use { r ->
-                    val buf = CharArray(4096)
-                    while (true) {
-                        val n = r.read(buf)
-                        if (n < 0) break
-                        synchronized(output) { output.append(buf, 0, n) }
-                    }
-                }
-            } catch (_: Throwable) {
-            }
-        }
-        reader.isDaemon = true
-        reader.start()
-
-        // 自行轮询退出状态：ShizukuRemoteProcess 在进程未退出时抛 IllegalArgumentException
-        // （而不是标准 Process 的 IllegalThreadStateException），JDK 默认的带超时 waitFor 不兼容。
-        val exitCode = waitForExit(process, timeoutMs)
-        if (exitCode == null) {
-            try { process.destroy() } catch (_: Throwable) {}
-            reader.join(500)
-            throw IllegalStateException("命令执行超时（${timeoutMs}ms）: $command")
-        }
-        reader.join(1000)
-        val text = synchronized(output) { output.toString() }
-        // 之前忽略退出码会把 pm 执行失败（如 exit=255）当成成功，导致名单状态与实际不一致
-        if (exitCode != 0) {
-            throw IllegalStateException(
-                "命令执行失败(exit=$exitCode): ${text.trim().take(300).ifBlank { command }}"
-            )
-        }
-        return text
-    }
-
-    /** 返回进程退出码；超时返回 null。 */
-    private fun waitForExit(process: Process, timeoutMs: Long): Int? {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (true) {
-            try {
-                return process.exitValue()
-            } catch (_: IllegalThreadStateException) {
-                // 仍在运行，继续等
-            } catch (_: IllegalArgumentException) {
-                // ShizukuRemoteProcess: process hasn't exited
-            } catch (_: Throwable) {
-                // 通信异常等：再试一次，由超时兜底
-            }
-            if (System.currentTimeMillis() >= deadline) return null
-            try {
-                Thread.sleep(20)
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                return null
-            }
-        }
-    }
-
-    private fun pingBinderSafe(): Boolean = try {
-        Shizuku.pingBinder()
-    } catch (t: Throwable) {
-        false
     }
 
     private fun notifyListeners(connected: Boolean) {
-        listeners.toList().forEach { runCatching { it(connected) } }
+        for (l in listeners) {
+            runCatching { l(connected) }
+        }
     }
+
+    /** 通过回环 TCP 把鉴权后的命令发给守护进程并读取结果。 */
+    private fun execShell(command: String, timeoutMs: Long = 8000L): String {
+        val token = getOrCreateToken()
+        val cmdB64 = Base64.getEncoder().encodeToString(command.toByteArray(Charsets.UTF_8))
+        val request = "AUTH $token CMD $cmdB64\n"
+        return execShellViaTcp(request, timeoutMs)
+    }
+
+    /** 通过 TCP 连接守护进程（监听 127.0.0.1:LISTEN_PORT）。 */
+    private fun execShellViaTcp(request: String, timeoutMs: Long): String {
+        val sock = Socket()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            try {
+                sock.connect(InetSocketAddress("127.0.0.1", LISTEN_PORT), 2000)
+                break
+            } catch (t: Throwable) {
+                if (System.currentTimeMillis() >= deadline) {
+                    runCatching { sock.close() }
+                    throw TransportException("连接守护进程超时（127.0.0.1:$LISTEN_PORT）", t)
+                }
+                Thread.sleep(30)
+            }
+        }
+        return sock.use { s ->
+            try {
+                s.soTimeout = timeoutMs.toInt().coerceAtLeast(1000)
+                val out = s.getOutputStream()
+                out.write(request.toByteArray(Charsets.UTF_8))
+                out.flush()
+
+                val line = readLineUtf8(s.getInputStream())
+                if (line.isNullOrEmpty()) {
+                    throw TransportException("守护进程无响应")
+                }
+                val space = line.indexOf(' ')
+                if (space < 0) {
+                    throw TransportException("守护进程返回格式错误")
+                }
+                val status = line.substring(0, space)
+                val b64 = line.substring(space + 1)
+                val decoded = String(Base64.getDecoder().decode(b64), Charsets.UTF_8)
+                if (status == "OK") {
+                    decoded
+                } else {
+                    if (decoded == "unauthorized") {
+                        throw TransportException("守护进程鉴权失败（token 不匹配，请重新执行 adb 启动命令）")
+                    }
+                    throw CommandFailedException("命令执行失败: ${decoded.trim().take(300)}")
+                }
+            } catch (e: IOException) {
+                throw TransportException("读写守护进程失败: ${e.message}", e)
+            } catch (e: IllegalArgumentException) {
+                throw TransportException("守护进程返回 base64 无效", e)
+            }
+        }
+    }
+
+    private fun readLineUtf8(input: java.io.InputStream): String? {
+        val baos = ByteArrayOutputStream(1024)
+        val buf = ByteArray(1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            var nlIndex = -1
+            for (i in 0 until n) {
+                if (buf[i] == '\n'.code.toByte()) {
+                    nlIndex = i
+                    break
+                }
+            }
+            if (nlIndex >= 0) {
+                baos.write(buf, 0, nlIndex)
+                break
+            } else {
+                baos.write(buf, 0, n)
+                if (baos.size() > MAX_RESPONSE_B64_BYTES) {
+                    throw TransportException("守护进程响应超过上限")
+                }
+            }
+        }
+        return if (baos.size() == 0) null else baos.toString(Charsets.UTF_8.name())
+    }
+
+    private class TransportException(message: String, cause: Throwable? = null) :
+        IOException(message, cause)
+
+    private class CommandFailedException(message: String) : RuntimeException(message)
 
     // ---------- 日志 ----------
 
@@ -269,28 +366,24 @@ class ExecutorClient private constructor(private val context: Context) {
     }
 
     /** 供 UI 显示的近期连接日志（最新在最后）。 */
-    @Synchronized
-    fun recentLogs(): List<String> = logs.toList()
+    fun recentLogs(): List<String> = synchronized(logs) { logs.toList() }
 
     companion object {
-        private const val TAG = "AppGuard-Shizuku"
+        private const val TAG = "AppGuard-Daemon"
+        private const val PREFS_NAME = "appguard_daemon"
+        private const val KEY_TOKEN = "auth_token"
         private const val MAX_LOGS = 60
+        private const val MAX_RESPONSE_B64_BYTES = 8 * 1024 * 1024
         private val TIME_FMT = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+        private val PKG_NAME_REGEX = Regex("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)*$")
 
-        /** Shizuku.newProcess 是 private 方法，这里反射拿到；调用仍需 Shizuku 权限。 */
-        private val newProcessMethod: Method? by lazy {
-            try {
-                Shizuku::class.java.getDeclaredMethod(
-                    "newProcess",
-                    arrayOf<String>().javaClass,
-                    arrayOf<String>().javaClass,
-                    String::class.java
-                ).apply { isAccessible = true }
-            } catch (t: Throwable) {
-                Log.e(TAG, "反射获取 Shizuku.newProcess 失败: ${t.message}")
-                null
-            }
-        }
+        /** 守护进程二进制与脚本所在目录（shell 与 app 均可读写）。 */
+        private const val DAEMON_DIR = "/data/local/tmp"
+        private const val DAEMON_BIN = "$DAEMON_DIR/appguardd"
+        private const val DAEMON_TOKEN = "$DAEMON_DIR/appguardd.token"
+
+        /** 守护进程监听的回环 TCP 端口（与 appguardd.c 中的 DEFAULT_LISTEN_PORT 一致）。 */
+        private const val LISTEN_PORT = 39345
 
         @Volatile
         private var INSTANCE: ExecutorClient? = null

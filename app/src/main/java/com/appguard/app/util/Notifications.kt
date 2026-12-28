@@ -53,8 +53,8 @@ object Notifications {
             .build()
     }
 
-    /** Shizuku 断开提示：点击进授权引导。 */
-    fun shizukuLost(context: Context): android.app.Notification {
+    /** 守护进程断开提示：点击进启动引导。 */
+    fun daemonLost(context: Context): android.app.Notification {
         ensureChannels(context)
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP

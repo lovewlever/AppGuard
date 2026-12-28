@@ -49,9 +49,7 @@ data object SearchKey : NavKey
 
 @Composable
 fun AppGuardRoot(
-    openShizukuGuide: Boolean,
-    registerShizukuCallback: ((Boolean) -> Unit) -> Unit,
-    registerBinderCallback: ((Boolean) -> Unit) -> Unit
+    openShizukuGuide: Boolean
 ) {
     val vm: MainViewModel = viewModel(factory = MainViewModel.Factory(LocalContext.current))
     val state by vm.ui.collectAsState()
@@ -60,13 +58,6 @@ fun AppGuardRoot(
     val startKey: NavKey = if (openShizukuGuide) ManageKey else HomeKey
     val backStack = rememberNavBackStack(startKey)
     var pendingGuide by remember { mutableStateOf(openShizukuGuide) }
-
-    LaunchedEffect(Unit) {
-        registerShizukuCallback { granted -> vm.onShizukuResult(granted) }
-        registerBinderCallback { connected ->
-            if (connected) vm.onBinderReceived() else vm.onBinderDead()
-        }
-    }
 
     LaunchedEffect(state.message) {
         state.message?.let { msg ->

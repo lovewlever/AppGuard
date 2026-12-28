@@ -1,6 +1,5 @@
 package com.appguard.app.util
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -136,27 +135,19 @@ object AppInfoHelper {
     }
 
     /**
-     * 判断一条 LAUNCHER Activity 是否是真正可用的桌面入口。
-     * 注意：`MATCH_DISABLED_COMPONENTS` 会把 manifest 中 android:enabled="false"、被单独禁用或
-     * 未导出的 Activity 也查出来，这类入口实际无法从桌面打开，必须排除。
-     * 而包整体被停用（如 AppGuard 的 pm disable-user）只影响 applicationInfo.enabled，
-     * 不影响 Activity 自身的 activityInfo.enabled（manifest 值），因此已停用 app 仍会保留。
+     * 判断一条 LAUNCHER 入口对应的包是否「有可用桌面入口」。
+     * 只判断包是否真正安装（FLAG_INSTALLED）。不做 enabled / exported / 组件禁用 的二次过滤：
+     * - queryIntentActivities(ACTION_MAIN + CATEGORY_LAUNCHER) 本身只会返回声明了 launcher
+     *   intent-filter 的入口，「无启动界面」的纯后台/服务 app 天然不会出现在结果里。
+     * - activityInfo.enabled / activityInfo.exported 在带 MATCH_DISABLED_COMPONENTS 查询下会误伤：
+     *   用 activity-alias 实现动态图标的应用（如 Telegram 的 .DefaultIcon/.AquiaIcon/.PremiumIcon…，
+     *   罗技等老牌应用），别名/目标 activity 常表现为 enabled=false 或未显式声明 exported，
+     *   但它们确实能从桌面打开，按字段二次过滤会把整个包错误地排除出首页/搜索列表。
      */
-    private fun isUsableLauncherEntry(pm: PackageManager, ri: ResolveInfo): Boolean {
-        val activityInfo = ri.activityInfo ?: return false
-        val ai = activityInfo.applicationInfo ?: return false
+    private fun isUsableLauncherEntry(ri: ResolveInfo): Boolean {
+        val ai = ri.activityInfo?.applicationInfo ?: return false
         // 只认真正安装着的包：排除仅残留系统分区、对当前用户已卸载的包
-        if ((ai.flags and ApplicationInfo.FLAG_INSTALLED) == 0) return false
-        // Activity 自身在 manifest 中被禁用，或未导出导致外部无法启动
-        if (!activityInfo.enabled || !activityInfo.exported) return false
-        // 排除被单独做组件级禁用的 Activity；包级 disable-user 不改单个组件的 setting，这里返回 DEFAULT
-        val compSetting = try {
-            pm.getComponentEnabledSetting(ComponentName(ai.packageName, activityInfo.name))
-        } catch (t: Throwable) {
-            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-        }
-        return compSetting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED &&
-            compSetting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+        return (ai.flags and ApplicationInfo.FLAG_INSTALLED) != 0
     }
 
     /** 设备上所有带桌面启动入口的包（ACTION_MAIN + CATEGORY_LAUNCHER，含当前被停用的应用）。 */
@@ -210,7 +201,7 @@ object AppInfoHelper {
                 intent,
                 PackageManager.MATCH_DISABLED_COMPONENTS
             ).mapNotNull { ri ->
-                if (!isUsableLauncherEntry(pm, ri)) return@mapNotNull null
+                if (!isUsableLauncherEntry(ri)) return@mapNotNull null
                 ri.activityInfo.applicationInfo.packageName
             }.toSet()
         } catch (t: Throwable) {
@@ -227,7 +218,7 @@ object AppInfoHelper {
                 .setPackage(packageName)
             @Suppress("DEPRECATION")
             pm.queryIntentActivities(intent, PackageManager.MATCH_DISABLED_COMPONENTS)
-                .any { ri -> isUsableLauncherEntry(pm, ri) }
+                .any { ri -> isUsableLauncherEntry(ri) }
         } catch (t: Throwable) {
             false
         }

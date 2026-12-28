@@ -25,7 +25,7 @@ import com.appguard.app.util.Notifications
  * 1) 划走检测：已选 app 上一次在最近任务里、这一轮消失 → 立即停用
  * 2) 后台超时：已选 app 离开前台后停留超过超时（子上限优先，否则全局）→ 停用
  * 3) 后台长时运行提醒：未在名单里的 app 连续后台运行超过建议时长 → 通知提醒加入名单（不自动添加）
- * 4) Shizuku 状态：断开则常驻通知提示重新授权，恢复后自动消除
+ * 4) 守护进程状态：断开则常驻通知提示重新启动，恢复后自动消除
  */
 class MonitorService : Service() {
 
@@ -33,7 +33,7 @@ class MonitorService : Service() {
     private var loopJob: Job? = null
     private lateinit var executor: ExecutorClient
     private lateinit var settings: Settings
-    private var shizukuLostShown = false
+    private var daemonLostShown = false
 
     /** 上次「正在运行」扫描的时间；0 表示尚未扫描过（首轮立即扫描一次）。 */
     private var lastScanMs = 0L
@@ -71,13 +71,13 @@ class MonitorService : Service() {
     private suspend fun tick() {
         val dao = AppGuardApp.database.managedAppDao()
 
-        // --- Shizuku 状态检查 ---
+        // --- 守护进程状态检查 ---
         val bound = executor.isReady() || executor.bind()
         if (!bound) {
-            showShizukuLost()
+            showDaemonLost()
             return
         }
-        hideShizukuLost()
+        hideDaemonLost()
 
         // --- 后台长时运行扫描（低频，避免额外耗电）---
         val scanNow = System.currentTimeMillis()
@@ -100,7 +100,10 @@ class MonitorService : Service() {
         val recentsResult = executor.recentsPackages()
 
         // 命令执行失败时跳过本轮，避免误判把 app 全禁了
-        if (fgResult.isFailure || recentsResult.isFailure) return
+        if (fgResult.isFailure || recentsResult.isFailure) {
+            if (!executor.isReady()) showDaemonLost()
+            return
+        }
         val fgText: String = fgResult.getOrNull() ?: ""
         val recents: Set<String> = recentsResult.getOrNull() ?: emptySet()
         if (fgText.startsWith("ERROR")) return
@@ -200,15 +203,15 @@ class MonitorService : Service() {
         return AppInfoHelper.entryFor(this, pkg)?.enabled == expected
     }
 
-    private fun showShizukuLost() {
-        if (shizukuLostShown) return
-        shizukuLostShown = true
-        Notifications.show(this, Notifications.ID_SHIZUKU_LOST, Notifications.shizukuLost(this))
+    private fun showDaemonLost() {
+        if (daemonLostShown) return
+        daemonLostShown = true
+        Notifications.show(this, Notifications.ID_SHIZUKU_LOST, Notifications.daemonLost(this))
     }
 
-    private fun hideShizukuLost() {
-        if (!shizukuLostShown) return
-        shizukuLostShown = false
+    private fun hideDaemonLost() {
+        if (!daemonLostShown) return
+        daemonLostShown = false
         Notifications.cancel(this, Notifications.ID_SHIZUKU_LOST)
     }
 

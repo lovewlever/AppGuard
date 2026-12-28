@@ -6,8 +6,9 @@ import com.appguard.app.data.AppDatabase
 /**
  * 全局依赖单例（不使用自定义 Application，也不在 Manifest 里声明 android:name）。
  *
- * 高权限执行改走 Shizuku 服务端的 newProcess 通道（见 ExecutorClient），不再使用 UserService，
- * 因此 shell 辅助进程也不会加载本 APK。数据库为懒加载单例，由各入口（Activity / Service / Receiver）
+ * 高权限执行改走自带原生守护进程 appguardd（见 ExecutorClient），
+ * 不依赖第三方 Shizuku 服务，避免其进程被杀导致能力丢失。
+ * 数据库为懒加载单例，由各入口（Activity / Service / Receiver）
  * 在需要时先调用 init(context)。
  */
 object AppGuardApp {

@@ -47,7 +47,6 @@ import com.appguard.app.util.AppGroup
 import com.appguard.app.util.Notifications
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import rikka.shizuku.Shizuku
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -56,49 +55,19 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* 结果在 onResume 里统一刷新 */ }
 
-    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
-        // 转发给 ViewModel 由它处理连接
-        onShizukuResultCompat(grantResult == PackageManager.PERMISSION_GRANTED)
-    }
-
-    // binder 到达时自动连接：解决 App 启动瞬间 Shizuku 尚未就绪、用户已授权却连不上的问题
-    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
-        onBinderEvent(true)
-    }
-    private val binderDeadListener = Shizuku.OnBinderDeadListener {
-        onBinderEvent(false)
-    }
-
-    private var shizukuCallback: ((Boolean) -> Unit)? = null
-    private var binderCallback: ((Boolean) -> Unit)? = null
-
-    fun onShizukuResultCompat(granted: Boolean) {
-        shizukuCallback?.invoke(granted)
-    }
-
-    fun onBinderEvent(connected: Boolean) {
-        binderCallback?.invoke(connected)
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 系统栏外观跟随系统浅色/深色模式自动切换（默认行为，不再强制白色状态栏文字）
         enableEdgeToEdge()
         com.appguard.app.AppGuardApp.init(this)
         Notifications.ensureChannels(this)
-        Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
-        // sticky：若 binder 已就绪会立即回调一次，覆盖"用户已在 Shizuku 授权、但 App 启动晚"的场景
-        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
-        Shizuku.addBinderDeadListener(binderDeadListener)
         requestNotificationPermissionIfNeeded()
 
         setContent {
             AppGuardTheme() {
                 Surface(color = MaterialTheme.colorScheme.background) {
                     AppGuardRoot(
-                        openShizukuGuide = intent?.getBooleanExtra("open_shizuku_guide", false) ?: false,
-                        registerShizukuCallback = { shizukuCallback = it },
-                        registerBinderCallback = { binderCallback = it }
+                        openShizukuGuide = intent?.getBooleanExtra("open_shizuku_guide", false) ?: false
                     )
                 }
             }
@@ -116,13 +85,6 @@ class MainActivity : ComponentActivity() {
                 requestPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-    }
-
-    override fun onDestroy() {
-        Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
-        runCatching { Shizuku.removeBinderReceivedListener(binderReceivedListener) }
-        runCatching { Shizuku.removeBinderDeadListener(binderDeadListener) }
-        super.onDestroy()
     }
 }
 
@@ -188,7 +150,7 @@ fun ManageScreen(
             // 状态条
             StatusBanner(
                 shizukuReady = state.shizukuReady,
-                onConnect = { vm.requestShizukuPermission() }
+                onConnect = { vm.connectNow() }
             )
 
             TabRow(selectedTabIndex = pagerState.currentPage) {
@@ -321,7 +283,8 @@ fun ManageScreen(
             onAutoDisableNew = { vm.setAutoDisableNew(it) },
             onBackgroundAlertMinutes = { vm.setBackgroundAlertMinutes(it) },
             onBackgroundAlertEnabled = { vm.setBackgroundAlertEnabled(it) },
-            onRequestShizuku = { vm.requestShizukuPermission() },
+            onConnect = { vm.connectNow() },
+            onShowLauncher = { vm.ensureDaemonBinary(); vm.daemonLauncherCommand() },
             onDismiss = { showSettings = false }
         )
     }
@@ -341,8 +304,8 @@ fun StatusBanner(shizukuReady: Boolean, onConnect: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                if (shizukuReady) "● Shizuku 已连接，监控运行中"
-                else "● Shizuku 未连接 · 点击重新授权（已停用应用无法打开）",
+                if (shizukuReady) "● 守护进程已连接，监控运行中"
+                else "● 守护进程未连接 · 点击重试（已停用应用无法打开）",
                 style = MaterialTheme.typography.bodyMedium
             )
         }
@@ -590,13 +553,22 @@ fun SettingsSheet(
     onAutoDisableNew: (Boolean) -> Unit,
     onBackgroundAlertMinutes: (Int) -> Unit,
     onBackgroundAlertEnabled: (Boolean) -> Unit,
-    onRequestShizuku: () -> Unit,
+    onConnect: () -> Unit,
+    onShowLauncher: () -> String,
     onDismiss: () -> Unit
 ) {
     var timeoutText by remember { mutableStateOf(globalTimeout.toString()) }
     var alertText by remember { mutableStateOf(backgroundAlertMinutes.toString()) }
+    var showLauncher by remember { mutableStateOf(false) }
+    val launcherCmd = remember(showLauncher) { if (showLauncher) onShowLauncher() else "" }
+    val context = androidx.compose.ui.platform.LocalContext.current
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.padding(16.dp).fillMaxWidth()) {
+        Column(
+            Modifier
+                .padding(16.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+        ) {
             Text("设置", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(16.dp))
             OutlinedTextField(
@@ -631,10 +603,34 @@ fun SettingsSheet(
             }) { Text("保存运行时长") }
             Spacer(Modifier.height(8.dp))
             Button(
-                onClick = onRequestShizuku,
+                onClick = onConnect,
                 enabled = !shizukuReady,
                 modifier = Modifier.fillMaxWidth()
-            ) { Text(if (shizukuReady) "Shizuku 已连接" else "授权 / 连接 Shizuku") }
+            ) { Text(if (shizukuReady) "守护进程已连接" else "连接守护进程") }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { showLauncher = !showLauncher },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(if (showLauncher) "收起 adb 启动命令" else "显示 adb 启动命令") }
+            if (showLauncher) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "开机后需通过无线 adb 执行以下命令启动带鉴权的守护进程：\n\n$launcherCmd",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                        cm?.setPrimaryClip(
+                            android.content.ClipData.newPlainText("appguardd adb command", launcherCmd)
+                        )
+                        android.widget.Toast.makeText(context, "已复制 adb 启动命令", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("复制命令") }
+            }
             Spacer(Modifier.height(8.dp))
             DiagnosticPanel(logs = logs)
             Spacer(Modifier.height(24.dp))
@@ -661,7 +657,7 @@ fun DiagnosticPanel(logs: List<String>) {
                     .padding(8.dp)
             ) {
                 if (shown.isEmpty()) {
-                    Text("暂无日志，点一次「授权 / 连接 Shizuku」后查看", style = MaterialTheme.typography.bodySmall)
+                    Text("暂无日志，点一次「连接守护进程」后查看", style = MaterialTheme.typography.bodySmall)
                 } else {
                     shown.forEach { line ->
                         Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
