@@ -155,7 +155,8 @@ class ExecutorClient private constructor(private val context: Context) {
      * 生成给用户执行的 adb 启动命令。
      * 现代 Android 默认 extractNativeLibs=false（libappguardd.so 留在 base.apk 内不解压），
      * 因此优先尝试从 nativeLibraryDir 复制，不存在时用 unzip -p 从 base.apk 提取。
-     * 同时在启动前清理旧进程，避免端口 39345 被旧实例占用。
+     * 同时在启动前清理并确认旧进程已退出，避免旧实例仍占用 39345，
+     * 使新 token 被旧实例拒绝而表现为“鉴权失败”。
      */
     fun launcherCommand(): String = "adb shell \"${remoteShellCommand()}\""
 
@@ -171,8 +172,17 @@ class ExecutorClient private constructor(private val context: Context) {
             it == "arm64-v8a" || it == "armeabi-v7a"
         } ?: "arm64-v8a"
         val entry = "lib/$abi/libappguardd.so"
-        return "pkill -x appguardd 2>/dev/null || true; " +
-            "sleep 0.2; " +
+        // 不吞掉“旧进程未退出”：无线 ADB 与电脑 adb 都走这一条命令，
+        // 若继续启动，新守护进程会因端口仍被旧实例占用而在后台退出，
+        // 客户端却会连接到旧 token 的实例。
+        val stopPrevious = "if pidof appguardd >/dev/null 2>&1; then " +
+            "echo '[0/3] stopping previous appguardd...' && " +
+            "pkill -TERM -x appguardd 2>/dev/null || true; " +
+            "i=0; while pidof appguardd >/dev/null 2>&1; do " +
+            "i=\$((i + 1)); if [ \"\$i\" -ge 50 ]; then " +
+            "echo 'previous appguardd did not exit' >&2; exit 1; fi; sleep 0.1; " +
+            "done; fi; "
+        return stopPrevious +
             "echo '[1/3] extracting...' && " +
             "(cp '$nativeLib' $DAEMON_BIN.new 2>/dev/null || unzip -p '$apkPath' '$entry' > $DAEMON_BIN.new) " +
             "&& chmod 755 $DAEMON_BIN.new " +

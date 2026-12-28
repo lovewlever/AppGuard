@@ -512,10 +512,14 @@ int main(int argc, char **argv) {
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
 
-    if (!foreground) {
-        daemonize();
-    }
-
+    /*
+     * 先完成 bind/listen，再后台化。
+     *
+     * ADB 启动命令会等待 daemonize() 的父进程退出。若在 bind() 前后台化，
+     * 父进程会报告启动成功，而子进程随后可能因旧实例仍占用端口而静默退出；
+     * App 于是连到旧 token 的实例并收到 unauthorized。先占住端口后再 fork，
+     * 电脑 adb 与应用内无线 ADB 都能直接得到真实的启动失败信息。
+     */
     int srv = socket(AF_INET, SOCK_STREAM, 0);
     if (srv < 0) {
         fprintf(stderr, "appguardd: socket() 失败: %s\n", strerror(errno));
@@ -540,6 +544,9 @@ int main(int argc, char **argv) {
         fprintf(stderr, "appguardd: listen() 失败: %s\n", strerror(errno));
         close(srv);
         return 1;
+    }
+    if (!foreground) {
+        daemonize();
     }
     if (foreground) {
         fprintf(stderr, "appguardd: 已监听 127.0.0.1:%d (auth=%s)\n",
