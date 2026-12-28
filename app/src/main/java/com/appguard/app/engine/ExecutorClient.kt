@@ -2,8 +2,11 @@ package com.appguard.app.engine
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -78,12 +81,7 @@ class ExecutorClient private constructor(private val context: Context) {
             return@withLock true
         }
 
-        // 尽力把二进制与启动脚本复制到 /data/local/tmp（失败不直接放弃，可能已通过 adb 部署）
-        val prepared = ensureDaemonBinary()
-        if (!prepared) {
-            log(Log.WARN, "bind: 未能写入 $DAEMON_DIR（可能受 SELinux 限制），仍尝试直接连接已运行实例")
-        }
-
+        // 直接探测运行中的守护进程；不在 app 进程里强写 /data/local/tmp（shell 所属文件会 EACCES）
         try {
             val out = execShell("id", timeoutMs = 5000L)
             log(Log.INFO, "bind: 探测成功 -> ${out.trim().replace("\n", " ")}")
@@ -259,28 +257,29 @@ class ExecutorClient private constructor(private val context: Context) {
         }
     }
 
-    /** 通过回环 TCP 把鉴权后的命令发给守护进程并读取结果。 */
-    private fun execShell(command: String, timeoutMs: Long = 8000L): String {
-        val token = getOrCreateToken()
-        val cmdB64 = Base64.getEncoder().encodeToString(command.toByteArray(Charsets.UTF_8))
-        val request = "AUTH $token CMD $cmdB64\n"
-        return execShellViaTcp(request, timeoutMs)
-    }
+    /** 通过回环 TCP 把鉴权后的命令发给守护进程并读取结果（强制在 Dispatchers.IO 执行）。 */
+    private suspend fun execShell(command: String, timeoutMs: Long = 8000L): String =
+        withContext(Dispatchers.IO) {
+            val token = getOrCreateToken()
+            val cmdB64 = Base64.getEncoder().encodeToString(command.toByteArray(Charsets.UTF_8))
+            val request = "AUTH $token CMD $cmdB64\n"
+            execShellViaTcp(request, timeoutMs)
+        }
 
     /** 通过 TCP 连接守护进程（监听 127.0.0.1:LISTEN_PORT）。 */
-    private fun execShellViaTcp(request: String, timeoutMs: Long): String {
+    private suspend fun execShellViaTcp(request: String, timeoutMs: Long): String {
         val sock = Socket()
         val deadline = System.currentTimeMillis() + timeoutMs
         while (true) {
             try {
                 sock.connect(InetSocketAddress("127.0.0.1", LISTEN_PORT), 2000)
                 break
-            } catch (t: Throwable) {
+            } catch (t: IOException) {
                 if (System.currentTimeMillis() >= deadline) {
                     runCatching { sock.close() }
                     throw TransportException("连接守护进程超时（127.0.0.1:$LISTEN_PORT）", t)
                 }
-                Thread.sleep(30)
+                delay(30)
             }
         }
         return sock.use { s ->

@@ -284,7 +284,7 @@ fun ManageScreen(
             onBackgroundAlertMinutes = { vm.setBackgroundAlertMinutes(it) },
             onBackgroundAlertEnabled = { vm.setBackgroundAlertEnabled(it) },
             onConnect = { vm.connectNow() },
-            onShowLauncher = { vm.ensureDaemonBinary(); vm.daemonLauncherCommand() },
+            onShowLauncher = { vm.daemonLauncherCommand() },
             onDismiss = { showSettings = false }
         )
     }
