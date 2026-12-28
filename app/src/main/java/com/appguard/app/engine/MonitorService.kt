@@ -207,6 +207,8 @@ class MonitorService : Service() {
         if (daemonLostShown) return
         daemonLostShown = true
         Notifications.show(this, Notifications.ID_SHIZUKU_LOST, Notifications.daemonLost(this))
+        // 自动尝试无线调试引导：已配对会自动拉起守护进程，未配对则弹出配对码输入框通知
+        WirelessAdbService.start(this)
     }
 
     private fun hideDaemonLost() {

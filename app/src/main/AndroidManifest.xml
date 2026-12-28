@@ -16,6 +16,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 连接本机回环 127.0.0.1:39345 的 appguardd 守护进程（显式声明，避免依赖三方库 manifest 合并） -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 17 (API 37)+：本地网络访问默认屏蔽，必须声明并运行时申请，
+         否则 NsdManager 发现无线调试服务会被系统「Choose a device to connect」选择器拦截 -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <application
         android:allowBackup="false"
@@ -36,11 +39,27 @@
             </intent-filter>
         </activity>
 
+        <!-- Android 17+ 本地网络权限申请中转页（无界面） -->
+        <activity
+            android:name=".engine.LocalNetworkPermissionActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- 常驻前台服务：轮询检测划走 / 后台超时 / 守护进程状态 -->
         <service
             android:name=".engine.MonitorService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 应用内无线调试引导：mDNS 搜索、配对码输入、自动拉起 PIE 守护进程 -->
+        <service
+            android:name=".engine.WirelessAdbService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".engine.WirelessAdbReceiver"
+            android:exported="false" />
 
         <!-- 新装 app：自动加入名单并停用 -->
         <receiver

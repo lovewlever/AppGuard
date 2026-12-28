@@ -157,7 +157,13 @@ class ExecutorClient private constructor(private val context: Context) {
      * 因此优先尝试从 nativeLibraryDir 复制，不存在时用 unzip -p 从 base.apk 提取。
      * 同时在启动前清理旧进程，避免端口 39345 被旧实例占用。
      */
-    fun launcherCommand(): String {
+    fun launcherCommand(): String = "adb shell \"${remoteShellCommand()}\""
+
+    /**
+     * 直接在 adbd shell 通道执行的守护进程启动命令（不含 `adb shell` 外壳）。
+     * 供应用内无线调试配对成功后，通过 ADB shell 流一键拉起 PIE 守护进程。
+     */
+    fun remoteShellCommand(): String {
         val token = getOrCreateToken()
         val nativeLib = "${context.applicationInfo.nativeLibraryDir}/libappguardd.so"
         val apkPath = context.applicationInfo.sourceDir
@@ -165,12 +171,17 @@ class ExecutorClient private constructor(private val context: Context) {
             it == "arm64-v8a" || it == "armeabi-v7a"
         } ?: "arm64-v8a"
         val entry = "lib/$abi/libappguardd.so"
-        return "adb shell \"pkill -x appguardd 2>/dev/null || true; " +
-            "(cp '$nativeLib' $DAEMON_BIN 2>/dev/null || unzip -p '$apkPath' '$entry' > $DAEMON_BIN) " +
-            "&& chmod 755 $DAEMON_BIN " +
+        return "pkill -x appguardd 2>/dev/null || true; " +
+            "sleep 0.2; " +
+            "echo '[1/3] extracting...' && " +
+            "(cp '$nativeLib' $DAEMON_BIN.new 2>/dev/null || unzip -p '$apkPath' '$entry' > $DAEMON_BIN.new) " +
+            "&& chmod 755 $DAEMON_BIN.new " +
+            "&& mv -f $DAEMON_BIN.new $DAEMON_BIN " +
+            "&& echo '[2/3] writing token...' " +
             "&& printf '%s\\n' '$token' > $DAEMON_TOKEN " +
             "&& chmod 600 $DAEMON_TOKEN " +
-            "&& $DAEMON_BIN --token-file $DAEMON_TOKEN\""
+            "&& echo '[3/3] starting appguardd...' " +
+            "&& $DAEMON_BIN --token-file $DAEMON_TOKEN"
     }
 
     /** 尝试将二进制、token 文件和启动脚本准备到 /data/local/tmp。 */

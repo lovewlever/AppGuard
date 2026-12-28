@@ -53,7 +53,12 @@ class MainActivity : ComponentActivity() {
 
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* 结果在 onResume 里统一刷新 */ }
+    ) { granted ->
+        if (granted) {
+            // 拿到本地网络权限后立即开始无线调试搜索（守护进程已在线时会直接收工）
+            com.appguard.app.engine.WirelessAdbService.start(this)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,6 +67,7 @@ class MainActivity : ComponentActivity() {
         com.appguard.app.AppGuardApp.init(this)
         Notifications.ensureChannels(this)
         requestNotificationPermissionIfNeeded()
+        requestLocalNetworkPermissionIfNeeded()
 
         setContent {
             AppGuardTheme() {
@@ -71,6 +77,13 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+
+        // 首次进入 app 若已配对且守护进程未连接，先尝试通过无线调试连接并启动守护进程
+        if (com.appguard.app.engine.adb.AdbKey.isPaired(this) &&
+            !com.appguard.app.engine.ExecutorClient.get(this).isReady()
+        ) {
+            com.appguard.app.engine.WirelessAdbService.start(this)
         }
 
         // 启动监控服务
@@ -84,6 +97,16 @@ class MainActivity : ComponentActivity() {
             ) {
                 requestPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+    }
+
+    /** Android 17+：前台直接申请本地网络权限，否则 NsdManager 会被系统选择器拦截。 */
+    private fun requestLocalNetworkPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 37 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_LOCAL_NETWORK)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
         }
     }
 }

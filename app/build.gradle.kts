@@ -89,6 +89,8 @@ dependencies {
 
     // Core
     implementation(libs.androidx.core.ktx)
+    // TLS 1.3 exporter（ADB 无线配对）
+    implementation(libs.conscrypt.android)
 
     // Coil
     implementation(libs.coil.compose)

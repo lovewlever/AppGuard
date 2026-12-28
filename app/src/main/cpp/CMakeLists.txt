@@ -19,6 +19,8 @@ project(appguardd C)
 # 动态链接（依赖系统 linker64）则完全正常。
 add_executable(appguardd appguardd.c)
 target_link_libraries(appguardd c)
+# 兼容 Android 15/16/17 模拟器与新设备的 16 KB 页大小（在 4 KB 设备上同样完全兼容）
+target_link_options(appguardd PRIVATE -Wl,-z,max-page-size=16384)
 
 # 输出名改为 libappguardd.so，让 AGP 把它当 .so 打进 APK 的 lib/<abi>/ 目录。
 # 注意：add_executable 的可执行产物用 RUNTIME_OUTPUT_NAME 指定文件名最可靠。
