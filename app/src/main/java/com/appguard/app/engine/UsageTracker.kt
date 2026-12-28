@@ -21,7 +21,7 @@ object UsageTracker {
     private const val TAG = "AppGuard-Usage"
 
     /** 首次扫描回溯时长：服务重启后靠它补齐最近的用户启动记录。 */
-    private const val INITIAL_LOOKBACK_MS = 24 * 60 * 60_000L
+    const val INITIAL_LOOKBACK_MS = 24 * 60 * 60_000L
 
     /** UsageStats 最多保留约 7 天，查询起点不早于这个时间。 */
     private const val MAX_LOOKBACK_MS = 7 * 24 * 60 * 60_000L

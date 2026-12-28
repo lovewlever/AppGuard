@@ -46,6 +46,9 @@ object RunningAppWatcher {
     /** 进程启动时间与用户可见启动时间比对时的容差（进程起点取自 ps，时钟有细微误差）。 */
     private const val RESUME_TOLERANCE_MS = 3_000L
 
+    /** 已经确认是「用户手动启动过」的 PID 集合（避免手机休眠后 ps ETIME 漂移导致误判成非法唤醒）。 */
+    private val userStartedPids = HashSet<Int>()
+
     private val backgroundSince = HashMap<String, Long>()
     private val illegalSince = HashMap<String, Long>()
     private val alerted = HashSet<String>()
@@ -114,6 +117,7 @@ object RunningAppWatcher {
         }
 
         val list = ArrayList<RunningApp>()
+        val seenPids = HashSet<Int>()
         val seenBackground = HashSet<String>()
         val seenIllegal = HashSet<String>()
         for ((pkg, info) in byPkg) {
@@ -121,6 +125,7 @@ object RunningAppWatcher {
             // 只展示有桌面入口的应用和已选名单里的应用，避免系统常驻进程刷屏
             if (pkg !in managedSet && pkg !in launchable) continue
 
+            seenPids.add(info.pid)
             val state = if (pkg == foreground) {
                 RunState.FOREGROUND
             } else {
@@ -128,15 +133,26 @@ object RunningAppWatcher {
             }
             val elapsedMs = uptimeByName[info.processName] ?: uptimeByName[pkg] ?: -1L
 
+            // 如果本次直接观测到它在前台，记录该 PID 为用户启动过
+            if (state == RunState.FOREGROUND) {
+                userStartedPids.add(info.pid)
+            }
+
             // 该进程启动之后是否有过「用户可见启动」：
-            // 有 → 用户自己打开的（哪怕忘了划走），不计时也不提醒；
-            // 无 → 进程启动后没有任何界面启动记录，视为自启/被拉起。
+            // 1. 已经被标记为「用户启动过」的 PID，在其生命周期内不再改判为非法唤醒
+            //    （避免手机深度休眠后 ps ETIME 与 wall clock 出现偏差，把手动启动的应用误判为自启）。
+            // 2. 拿不到使用记录或进程起点时，保守按 userStarted=true 处理（fail-open）。
+            // 3. 进程存活时间超过 UsageTracker 初始回溯窗口且无记录时，无法证明非用户启动，保守不提醒。
             val lastResume = UsageTracker.lastUserResumeMs(pkg)
             val userStarted = when {
-                !usageOk -> true // 拿不到使用记录：保守不提醒，避免误报
-                lastResume <= 0L -> false
+                info.pid in userStartedPids -> true
+                !usageOk -> true
+                lastResume <= 0L -> elapsedMs >= UsageTracker.INITIAL_LOOKBACK_MS
                 elapsedMs > 0L -> lastResume >= now - elapsedMs - RESUME_TOLERANCE_MS
-                else -> true // 拿不到进程起点，无法比较：保守不提醒
+                else -> true
+            }
+            if (userStarted) {
+                userStartedPids.add(info.pid)
             }
 
             // 后台运行时长：只要处于非缓存后台就累计，不管是不是用户自己打开的
@@ -188,6 +204,8 @@ object RunningAppWatcher {
             }
         }
 
+        // 清理已退出进程的 PID 标记，避免 PID 复用造成误判
+        userStartedPids.retainAll(seenPids)
         // 不再处于后台的应用清掉计时与已提醒标记，下次重新进入后台可再次提醒
         backgroundSince.keys.retainAll(seenBackground)
         illegalSince.keys.retainAll(seenIllegal)
